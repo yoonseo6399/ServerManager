@@ -376,6 +376,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         }.getOrDefault(false)
     }
     private fun relayPlayer(socket:Socket,instanceId:String,runnerId:String,initial:ByteArray=byteArrayOf()) {
+        runCatching {socket.tcpNoDelay=true}
         if(sockets.size>=500 || sockets.values.count { it.runnerId==runnerId }>=100 || !connected(runnerId)) {socket.close();return}
         val stream=GameStream(streams.incrementAndGet(),runnerId,instanceId,socket)
         sockets[stream.id]=stream

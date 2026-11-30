@@ -82,6 +82,7 @@ class SecureChannel(private val socket:Socket,private val sendKey:ByteArray,priv
     private val input=DataInputStream(socket.getInputStream().buffered())
     private val output=DataOutputStream(socket.getOutputStream().buffered())
     private var sent=0L;private var received=0L
+    private val writeLock=java.util.concurrent.locks.ReentrantLock()
     @Volatile private var writer:RelayFrameWriter?=null
     private var events:RelayEvents=RelayEvents.NONE
     private var context:Map<String,Any?> =emptyMap()
@@ -124,11 +125,13 @@ class SecureChannel(private val socket:Socket,private val sendKey:ByteArray,priv
     }
     private fun writeFrame(frame:Frame) {
         val plain=java.nio.ByteBuffer.allocate(5+frame.payload.size).put(frame.type.toByte()).putInt(frame.stream).put(frame.payload).array()
-        synchronized(this) {
+        // ReentrantLock, not synchronized: a blocking socket write inside a monitor pins the virtual thread's carrier on JDK 21.
+        writeLock.lock()
+        try {
             val encrypted=cipher(Cipher.ENCRYPT_MODE,sendKey,sent++).doFinal(plain)
             output.writeInt(encrypted.size);output.write(encrypted);output.flush()
             tx.addAndGet(frame.payload.size.toLong());lastTx=System.nanoTime()
-        }
+        } finally {writeLock.unlock()}
     }
     /** Single reader only. Returns null at a clean end of stream. */
     fun receive():Frame? {
@@ -337,7 +340,7 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
                 var tunnel:Tunnel?=null
                 var endedBy="TUNNEL_EOF"
                 try {
-                    socket.soTimeout=5000
+                    socket.tcpNoDelay=true;socket.soTimeout=5000
                     val (channel,ticket)=DirectRelayHandshake.server(socket,secret) {body->check(body)}
                     socket.soTimeout=0;handshakeSlots.release()
                     tunnel=Tunnel(ticket.agentId,ticket.epoch,channel,clock())
@@ -398,7 +401,8 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
                 var cleanup:(()->Unit)?=null
                 var endedBy="PLAYER_EOF"
                 try {
-                    player.soTimeout=5000
+                    // Minecraft (Netty) disables Nagle; a relay hop must too or keepalives wait behind unacknowledged chunk data.
+                    player.tcpNoDelay=true;player.soTimeout=5000
                     val handshake=MinecraftHandshake.read(player.getInputStream())
                     val route=policy.routes.firstOrNull {it.hostname==handshake.host} ?: run {reject("UNKNOWN_ROUTE");return@submit}
                     val tunnel=tunnels[route.agentId] ?: run {reject("AGENT_OFFLINE");return@submit}

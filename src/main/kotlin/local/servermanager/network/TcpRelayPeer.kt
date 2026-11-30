@@ -40,6 +40,7 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
                         val id=ids.getAndDecrement()
                         if(id>=0){slots.release();socket.close()}
                         else {
+                            socket.tcpNoDelay=true
                             val stream=Stream(socket);streams[id]=stream
                             workers.submit {pump(id,stream,true)}
                         }
@@ -53,7 +54,7 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
         val stream=Stream(Socket());streams[id]=stream
         workers.submit {
             try {
-                stream.socket.connect(InetSocketAddress("127.0.0.1",port),3000)
+                stream.socket.connect(InetSocketAddress("127.0.0.1",port),3000);stream.socket.tcpNoDelay=true
                 stream.ready.countDown()
                 if(!text(RunnerMessage("relay-opened",streamId=id)))return@submit
                 pump(id,stream,false)
