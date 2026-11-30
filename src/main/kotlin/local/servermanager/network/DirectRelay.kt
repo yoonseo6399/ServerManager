@@ -273,6 +273,8 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
     private val usedNonces=ConcurrentHashMap<String,Long>()
     private val rejects=ConcurrentHashMap<String,AtomicLong>()
     private val handshakeSlots=Semaphore(64)
+    /** Checked before the shared slots so a single address cannot hold all of them. Replaceable for tests. */
+    internal var ipGuard=RelayIpGuard()
     @Volatile private var policy=RelayPolicy(0,emptyMap(),emptyList())
     @Volatile private var game:ServerSocket?=null
     @Volatile private var secure:ServerSocket?=null
@@ -281,6 +283,25 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
     private fun reject(reason:String){
         val count=rejects.computeIfAbsent(reason){AtomicLong()}.incrementAndGet()
         if(count<=3 || count%100==0L)events.emit("relay_rejected",mapOf("side" to "hub","relayId" to relayId,"reason" to reason,"count" to count))
+    }
+    /** Counted like other rejects; the offending address is logged at most once a minute so floods stay identifiable. */
+    private fun limitIp(ip:java.net.InetAddress,reason:String) {
+        reject(reason)
+        if(ipGuard.shouldReport(ip))events.emit("relay_ip_limited",mapOf("side" to "hub","relayId" to relayId,"reason" to reason,"remote" to ip.hostAddress))
+    }
+    /** Per-IP connect rate and handshake checks, then the shared handshake slot. False means [socket] was closed. */
+    private fun admit(socket:Socket):Boolean {
+        val ip=socket.inetAddress
+        val refused=when {
+            !ipGuard.allowConnect(ip) -> "IP_RATE_LIMITED"
+            !ipGuard.tryHandshake(ip) -> "IP_TOO_MANY_HANDSHAKES"
+            !handshakeSlots.tryAcquire() -> {ipGuard.releaseHandshake(ip);"TOO_MANY_HANDSHAKES"}
+            else -> null
+        }
+        if(refused==null)return true
+        runCatching {socket.close()}
+        if(refused=="TOO_MANY_HANDSHAKES")reject(refused)else limitIp(ip,refused)
+        return false
     }
     private fun bind(port:Int,address:String):ServerSocket? {
         val server=ServerSocket();server.reuseAddress=true
@@ -335,14 +356,17 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
     private fun acceptSecure(server:ServerSocket) {
         while(!closed && !server.isClosed) {
             val socket=runCatching {server.accept()}.getOrNull() ?: break
-            if(!handshakeSlots.tryAcquire()){socket.close();reject("TOO_MANY_HANDSHAKES");continue}
+            if(!admit(socket))continue
             io.submit {
+                val ip=socket.inetAddress
+                var released=false
+                fun release(){if(!released){released=true;handshakeSlots.release();ipGuard.releaseHandshake(ip)}}
                 var tunnel:Tunnel?=null
                 var endedBy="TUNNEL_EOF"
                 try {
                     socket.tcpNoDelay=true;socket.soTimeout=5000
                     val (channel,ticket)=DirectRelayHandshake.server(socket,secret) {body->check(body)}
-                    socket.soTimeout=0;handshakeSlots.release()
+                    socket.soTimeout=0;release()
                     tunnel=Tunnel(ticket.agentId,ticket.epoch,channel,clock())
                     channel.queuedWrites(events,mapOf("side" to "hub","relayId" to relayId,"agentId" to ticket.agentId,"connectionId" to java.util.UUID.randomUUID().toString()))
                     tunnels.put(ticket.agentId,tunnel)?.close("TUNNEL_REPLACED")
@@ -352,7 +376,8 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
                 } catch(e:DirectRelayRejected){endedBy=e.reason;reject(e.reason)}
                 catch(e:Exception){endedBy=relayError(e) ?: "PROTOCOL_ERROR";reject("PROTOCOL_ERROR")}
                 finally {
-                    if(tunnel==null)handshakeSlots.release() else {tunnels.remove(tunnel.agentId,tunnel);tunnel.close(endedBy)}
+                    release()
+                    if(tunnel!=null){tunnels.remove(tunnel.agentId,tunnel);tunnel.close(endedBy)}
                     runCatching {socket.close()}
                 }
             }
@@ -393,10 +418,12 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
     private fun acceptGame(server:ServerSocket) {
         while(!closed && !server.isClosed) {
             val player=runCatching {server.accept()}.getOrNull() ?: break
-            if(!handshakeSlots.tryAcquire()){player.close();reject("TOO_MANY_HANDSHAKES");continue}
+            if(!admit(player))continue
             io.submit {
+                val ip=player.inetAddress
                 var released=false
-                fun release(){if(!released){released=true;handshakeSlots.release()}}
+                fun release(){if(!released){released=true;handshakeSlots.release();ipGuard.releaseHandshake(ip)}}
+                var streamHeld=false
                 var handed=false
                 var cleanup:(()->Unit)?=null
                 var endedBy="PLAYER_EOF"
@@ -408,9 +435,11 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
                     val tunnel=tunnels[route.agentId] ?: run {reject("AGENT_OFFLINE");return@submit}
                     if(policy.agents[route.agentId]!=tunnel.epoch){reject("STALE_EPOCH");return@submit}
                     if(tunnel.players.size>=200){reject("TOO_MANY_STREAMS");return@submit}
+                    if(!ipGuard.tryStream(ip)){limitIp(ip,"IP_TOO_MANY_STREAMS");return@submit}
+                    streamHeld=true
                     val stream=tunnel.ids.getAndIncrement();val latch=CountDownLatch(1)
                     tunnel.opens[stream]=latch;tunnel.players[stream]=player;tunnel.instances[stream]=route.instanceId
-                    val details=tunnel.channel.diagnosticFields()+mapOf("instanceId" to route.instanceId,"stream" to stream)
+                    val details=tunnel.channel.diagnosticFields()+mapOf("instanceId" to route.instanceId,"stream" to stream,"remote" to ip.hostAddress)
                     val writer=RelaySocketWriter(player,writeBudget,events,details,{reason->tunnel.end(stream,true,reason)})
                     tunnel.writers[stream]=writer
                     events.emit("stream_opened",details)
@@ -428,7 +457,7 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
                     tunnel.end(stream,true,endedBy)
                 } catch(e:DirectRelayRejected){endedBy=e.reason;reject(e.reason)}
                 catch(e:Exception){endedBy=relayError(e) ?: "PLAYER_ERROR";if(!handed)reject("HANDSHAKE_REJECTED")}
-                finally {release();runCatching {cleanup?.invoke()};runCatching {player.close()}}
+                finally {release();runCatching {cleanup?.invoke()};runCatching {player.close()};if(streamHeld)ipGuard.releaseStream(ip)}
             }
         }
     }
