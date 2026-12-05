@@ -19,11 +19,17 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import kotlin.io.path.*
 
-data class Instance(val id: String, var name: String, val loader: String = "NeoForge", val minecraft: String = "1.21.1", var loaderVersion: String, var port: Int, var memoryMb: Int, var javaPath: String, var runnerId:String?=null, @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val diagnosticSession:String?=null, @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val fileSyncEnabled:Boolean?=null, @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val runToken:String?=null) {fun syncEnabled()=fileSyncEnabled!=false}
-data class CreateRequest(val name: String, val loaderVersion: String, val port: Int = 25565, val memoryMb: Int = 2048, val javaPath: String = System.getProperty("java.home") + "/bin/java", val loader:String="NeoForge",val minecraft:String="1.21.1")
+data class Instance(val id: String, var name: String, val loader: String = "NeoForge", val minecraft: String = "1.21.1", var loaderVersion: String, var port: Int, var memoryMb: Int, var javaPath: String, var runnerId:String?=null, @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val diagnosticSession:String?=null, @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val fileSyncEnabled:Boolean?=null, @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val runToken:String?=null,
+    /** Remote runners only: a Java path from that runner's own report; null = automatic. Omitted when null so older runners still parse the instance. */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) var runnerJava:String?=null,
+    /** Extra JVM options, checked by [JvmArgs.validate] wherever the server is launched. Omitted when null for older runners. */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) var jvmArgs:List<String>?=null) {fun syncEnabled()=fileSyncEnabled!=false}
+data class CreateRequest(val name: String, val loaderVersion: String, val port: Int = 25565, val memoryMb: Int = 2048, val javaPath: String = System.getProperty("java.home") + "/bin/java", val loader:String="NeoForge",val minecraft:String="1.21.1",val runnerJava:String?=null,val jvmArgs:List<String>?=null)
 data class Event(val seq: Long, val time: String, val kind: String, val text: String)
 data class FileEntry(val name: String, val path: String, val directory: Boolean, val size: Long)
-data class MemoryCapacity(val totalMb: Long, val freeMb: Long, val reservedMb: Long, val maxHeapMb: Long, val committedHeapMb: Long, val startableHeapMb: Long)
+/** [source] LOCAL = the manager's machine, RUNNER = reported by the runner that will run the server, UNKNOWN = runner not reported yet. */
+data class MemoryCapacity(val totalMb: Long, val freeMb: Long, val reservedMb: Long, val maxHeapMb: Long, val committedHeapMb: Long, val startableHeapMb: Long,
+    val source:String="LOCAL",val runnerId:String?=null,val reportedAt:Long?=null)
 data class ServerSignal(val instanceId:String, val kind:String, val detail:String, val exit:ServerExit?=null, val error:DiscordErrorSummary?=null,val startActor:StartActor?=null)
 interface RemoteController {
     fun workspace(instance:Instance,request:WorkspaceRequest):com.fasterxml.jackson.databind.JsonNode {error("실행기를 업데이트하세요")}
@@ -35,6 +41,10 @@ interface RemoteController {
     fun start(instance:Instance)
     fun stop(instance:Instance)
     fun supportsForceStop(instance:Instance):Boolean=false
+    /** Java list and memory of [runnerId], when it reports them (JAVA_SELECT_V1). */
+    fun runnerRuntime(runnerId:String):RunnerRuntimeReport?=null
+    fun supportsJavaSelection(instance:Instance):Boolean=false
+    fun supportsJvmArgs(instance:Instance):Boolean=false
     fun forceStop(instance:Instance,pid:Long) {error("원격 강제 종료에는 실행기 0.4.7 이상이 필요합니다")}
     fun restart(instance:Instance)
     fun command(instance:Instance,value:String)
@@ -275,13 +285,47 @@ class ServerManager {
         val transfer=synchronized(r) {mapOf("folderSource" to r.folderSource,"folderImport" to r.folderImport?.let(r.transferMeter::view),"fileTransfer" to r.fileTransfer?.let(r.transferMeter::view))}
         return result+transfer+mapOf("archiveImport" to r.archiveImport,"shutdownWatchdog" to (r.stopMonitor?.status() ?: r.remoteStopProgress),"forceStopSupported" to (i.runnerId==null || remoteController?.supportsForceStop(i)==true),"playerQueryMessage" to r.playerQueryMessage?.takeIf {r.state=="RUNNING"},"sableUdp" to remoteController?.sableStatus(i),"powerSaving" to powerStatus?.invoke(id),"autoRestart" to autoRestartStatus?.invoke(id))
     }
-    private fun validate(req: CreateRequest) {
+    /** Limits come from the machine that will launch the server: this one, or the assigned runner's last report. */
+    private fun validate(req: CreateRequest,target:Instance?=null) {
         require(req.name.isNotBlank() && req.name.length <= 80) { "이름은 1~80자로 입력하세요" }
         Launchers.validate(req.loader,req.minecraft,req.loaderVersion)
         require(req.port in 1024..65535) { "포트 범위는 1024~65535입니다" }
-        val capacity=capacity()
-        require(req.memoryMb.toLong() in 512L..capacity.maxHeapMb) { "이 Mac의 메모리 설정 범위는 512~${capacity.maxHeapMb} MiB입니다 (물리 ${capacity.totalMb} MiB, OS 여유 ${capacity.reservedMb} MiB)" }
-        require(Path.of(req.javaPath).isExecutable()) { "실행 가능한 Java 경로를 지정하세요" }
+        JvmArgs.validate(req.jvmArgs)
+        val runner=target?.runnerId
+        if(runner==null) {
+            val capacity=capacity()
+            require(req.memoryMb.toLong() in 512L..capacity.maxHeapMb) { "이 Mac의 메모리 설정 범위는 512~${capacity.maxHeapMb} MiB입니다 (물리 ${capacity.totalMb} MiB, OS 여유 ${capacity.reservedMb} MiB)" }
+            require(Path.of(req.javaPath).isExecutable()) { "실행 가능한 Java 경로를 지정하세요" }
+            require(req.runnerJava==null) { "실행기 Java 선택은 원격 실행기에 배정된 서버에서만 사용합니다" }
+            return
+        }
+        // javaPath is a path on the manager's machine and is not used remotely; do not require it to exist here.
+        val report=remoteController?.runnerRuntime(runner)
+        if(report==null) require(req.memoryMb>=512) { "최대 메모리는 512 MiB 이상이어야 합니다" }
+        else require(req.memoryMb.toLong() in 512L..report.memory.maxHeapMb) { "실행기 컴퓨터의 메모리 설정 범위는 512~${report.memory.maxHeapMb} MiB입니다 (물리 ${report.memory.totalMb} MiB, OS 여유 ${report.memory.reservedMb} MiB)" }
+        req.runnerJava?.let {path->
+            check(remoteController?.supportsJavaSelection(target)==true) { "Java를 선택하려면 실행기를 0.7.0-beta.38 이상으로 업데이트하고 연결하세요" }
+            val java=report!!.javas.firstOrNull {it.path==path} ?: error("실행기가 보고한 Java 목록에서 선택하세요")
+            runCatching {Launchers.requiredJava(target,serverDir(target.id))}.getOrNull()?.let {need->require(java.major>=need) { "이 서버는 Java $need 이상이 필요합니다. 선택한 Java는 ${java.major}입니다" }}
+        }
+        if(!req.jvmArgs.isNullOrEmpty())check(remoteController?.supportsJvmArgs(target)==true) { "JVM 인수를 쓰려면 실행기를 0.7.0-beta.38 이상으로 업데이트하고 연결하세요" }
+    }
+    /** Memory limits of the machine that runs [id]: local, or what its runner last reported (UNKNOWN until then). */
+    fun capacityFor(id:String):MemoryCapacity {
+        val i=instance(id);val runner=i.runnerId ?: return capacity(id)
+        val report=remoteController?.runnerRuntime(runner) ?: return MemoryCapacity(0,0,0,0,0,0,"UNKNOWN",runner)
+        val m=report.memory
+        return MemoryCapacity(m.totalMb,m.freeMb,m.reservedMb,m.maxHeapMb,m.committedHeapMb,m.startableHeapMb,"RUNNER",runner,report.reportedAt)
+    }
+    /** What the settings screen needs to offer real choices for the machine that will run the server. */
+    fun runtimeView(id:String):Map<String,Any?> {
+        val i=instance(id);val runner=i.runnerId
+        val report=runner?.let {remoteController?.runnerRuntime(it)}
+        val required=runCatching {Launchers.requiredJava(i,serverDir(id))}.getOrNull()
+        return mapOf("source" to if(runner==null)"LOCAL" else if(report==null)"UNKNOWN" else "RUNNER","runnerId" to runner,"memory" to capacityFor(id),
+            "requiredJava" to required,"javas" to report?.javas.orEmpty(),"reportedAt" to report?.reportedAt,
+            "javaSelectionSupported" to (runner!=null && remoteController?.supportsJavaSelection(i)==true),
+            "jvmArgsSupported" to (runner==null || remoteController?.supportsJvmArgs(i)==true))
     }
     @Synchronized fun create(req: CreateRequest): Map<String, Any?> {
         validate(req)
@@ -323,13 +367,14 @@ class ServerManager {
         }
     }
     @Synchronized fun update(id: String, req: CreateRequest): Map<String, Any?> {
-        validate(req); val r = runtime(id)
+        validate(req,instance(id)); val r = runtime(id)
         synchronized(r) {
             checkIdle(r)
             val i = instance(id)
             require(req.loaderVersion == i.loaderVersion && req.loader==i.loader && req.minecraft==i.minecraft) { "설치된 로더 버전 변경은 새 인스턴스로 진행하세요" }
             require(req.port !in unavailableGamePorts(id,i.runnerId)) { "이 실행기에서 다른 서버 또는 중계가 사용하는 포트입니다. 다른 내부 게임 포트를 지정하세요" }
             i.name=req.name; i.port=req.port; i.memoryMb=req.memoryMb; i.javaPath=req.javaPath
+            i.runnerJava=req.runnerJava.takeIf {i.runnerId!=null}; i.jvmArgs=JvmArgs.validate(req.jvmArgs).ifEmpty {null}
             if(i.syncEnabled() && i.runnerId==null)writeProperties(i); save(i)
         }
         return view(id)
@@ -344,7 +389,9 @@ class ServerManager {
             remoteController?.validateRunnerAssignment(i,runnerId)
             val port=ServerPortPlan.available(i.port,unavailableGamePorts(id,runnerId))
             if(port!=i.port)r.event("system","실행기 내 포트 충돌을 피하기 위해 내부 게임 포트를 ${i.port} → $port 로 배정했습니다")
+            if(i.runnerJava!=null && runnerId!=i.runnerId){i.runnerJava=null;r.event("system","실행기가 바뀌어 Java 선택을 자동으로 되돌렸습니다")}
             i.port=port;i.runnerId=runnerId
+            runnerId?.let {remoteController?.runnerRuntime(it)}?.memory?.takeIf {i.memoryMb>it.maxHeapMb}?.let {r.event("system","최대 메모리 ${i.memoryMb} MiB가 이 실행기 상한 ${it.maxHeapMb} MiB보다 큽니다. 서버 설정에서 줄이세요")}
             if(runnerId==null && i.syncEnabled())writeProperties(i)
             r.folderSource=null;r.folderImport=null;r.fileTransfer=null
             save(instance(id))
@@ -398,6 +445,8 @@ class ServerManager {
             require(r.state != "IMPORT_FAILED") {"실패한 팩은 원본 mrpack에서 다시 가져오세요"};require(!root.resolve(id).resolve("installed.ok").exists()) {"이미 설치된 인스턴스입니다"}
             if(i.runnerId!=null) {
                 check(remoteController?.supportsWorkspace(i)==true) {"선택한 실행기를 0.4.5 이상으로 업데이트하세요"}
+                check(i.runnerJava==null || remoteController!!.supportsJavaSelection(i)) {"이 서버는 실행기 Java를 직접 선택해 두었습니다. 실행기를 0.7.0-beta.38 이상으로 업데이트하거나 서버 설정에서 Java를 자동으로 바꾸세요"}
+                check(i.jvmArgs.isNullOrEmpty() || remoteController!!.supportsJvmArgs(i)) {"이 서버에는 JVM 인수가 있습니다. 실행기를 0.7.0-beta.38 이상으로 업데이트하거나 JVM 인수를 비우세요"}
                 val ticket=UUID.randomUUID().toString();atomicText(root.resolve(id).resolve("remote-install.pending"),ticket)
                 atomicText(root.resolve(id).resolve("remote-lease"),i.runnerId!!)
                 if(i.syncEnabled())atomicText(folderImportMarker(id),ticket)
@@ -582,6 +631,8 @@ class ServerManager {
             if(i.runnerId!=null) {
                 val controller=remoteController ?: error("원격 실행기 연결 기능을 사용할 수 없습니다")
                 controller.validateRunnerAssignment(i,i.runnerId)
+                check(i.runnerJava==null || controller.supportsJavaSelection(i)) {"이 서버는 실행기 Java를 직접 선택해 두었습니다. 실행기를 0.7.0-beta.38 이상으로 업데이트하거나 서버 설정에서 Java를 자동으로 바꾸세요"}
+                check(i.jvmArgs.isNullOrEmpty() || controller.supportsJvmArgs(i)) {"이 서버에는 JVM 인수가 있습니다. 실행기를 0.7.0-beta.38 이상으로 업데이트하거나 JVM 인수를 비우세요"}
                 val port=ServerPortPlan.available(i.port,unavailableGamePorts(id,i.runnerId))
                 if(port!=i.port) {
                     r.event("system","기존 설정의 내부 게임 포트 충돌을 복구합니다: ${i.port} → $port")

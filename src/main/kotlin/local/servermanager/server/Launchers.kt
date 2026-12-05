@@ -52,8 +52,10 @@ object Launchers {
                 listOf("-jar",jar.toAbsolutePath().toString(),"nogui")
             }
         }
-        return listOf(java,"-Xms512M","-Xmx${i.memoryMb}M")+tail
+        return listOf(java,"-Xms512M","-Xmx${i.memoryMb}M")+JvmArgs.validate(i.jvmArgs)+tail
     }
+    /** Java versions a folder or archive import may declare. Runners that select Java (JAVA_SELECT_V1) can run all of them. */
+    val supportedJava=listOf(8,11,16,17,21,25)
     fun requiredJava(i:Instance,server:Path):Int {
         val file=server.resolve("server-manager-runtime.json")
         if(!file.exists()) { require(i.loader=="NeoForge" && i.minecraft=="1.21.1") { "설치 메타데이터가 없습니다. 런처를 다시 설치하세요" };return 21 }
@@ -199,5 +201,42 @@ class LauncherInstaller(private val catalog:LauncherCatalog,private val download
         val hash=MessageDigest.getInstance(algorithm)
         path.inputStream().use { input -> val b=ByteArray(65536);while(true){val n=input.read(b);if(n<0)break;hash.update(b,0,n)} }
         return hash.digest().joinToString(""){"%02x".format(it)}
+    }
+}
+
+/**
+ * User JVM options. Allow-list, not deny-list: JVM options such as `-XX:OnError=`, `-javaagent:` or `@file` run arbitrary
+ * programs on the machine that launches the server, and a remote runner must not let a manager account do that.
+ * Values may not contain path, URL or shell characters; heap size stays in the memory setting.
+ */
+object JvmArgs {
+    const val MAX_ARGS=64
+    private const val VALUE="[A-Za-z0-9._+,=%-]*"
+    private val flag=Regex("-XX:[+-][A-Za-z][A-Za-z0-9]*")
+    private val option=Regex("-XX:([A-Za-z][A-Za-z0-9]*)=$VALUE")
+    private val property=Regex("-D[A-Za-z][A-Za-z0-9._-]*(=$VALUE)?")
+    private val size=Regex("-X(ss|mn)[0-9]+[kKmMgG]?")
+    private val module=Regex("--add-(opens|exports|reads)=[A-Za-z0-9_.]+(/[A-Za-z0-9_.]+)?=[A-Za-z0-9_.,-]+")
+    private val plain=setOf("-server","-ea","-da","-esa","-dsa","-Xrs","-Xint","-XX:+UnlockExperimentalVMOptions","-XX:+UnlockDiagnosticVMOptions")
+    /** Options that take a value but load code, run commands, read option files or write to arbitrary paths. */
+    private val unsafeOptions=setOf("OnError","OnOutOfMemoryError","Flags","VMOptionsFile","ErrorFile","HeapDumpPath","LogFile","JVMCILibPath",
+        "CRaCCheckpointTo","CRaCRestoreFrom","SharedArchiveFile","ArchiveClassesAtExit","StartFlightRecording","FlightRecorderOptions","AbortVMOnException")
+    private val unsafeProperties=Regex("-D(java\\.library\\.path|java\\.class\\.path|java\\.security\\.|java\\.system\\.class\\.loader|jdk\\.module\\.|java\\.home|user\\.dir|jna\\.|jnr\\.|org\\.lwjgl\\.librarypath|java\\.rmi\\.server\\.codebase|log4j\\.configurationFactory|log4j2\\.configurationFactory)",RegexOption.IGNORE_CASE)
+
+    fun parse(text:String):List<String> = text.trim().split(Regex("\\s+")).filter {it.isNotEmpty()}
+
+    /** Returns the arguments unchanged or throws with the first refused one. null/empty = none. */
+    fun validate(args:List<String>?):List<String> {
+        if(args.isNullOrEmpty())return emptyList()
+        require(args.size<=MAX_ARGS) {"JVM 인수는 최대 ${MAX_ARGS}개입니다"}
+        args.forEach {a->
+            require(a.length<=256) {"JVM 인수가 너무 깁니다: ${a.take(40)}…"}
+            require(!a.startsWith("-Xmx") && !a.startsWith("-Xms") && !a.startsWith("-XX:MaxRAM") && !a.startsWith("-XX:InitialRAM")) {"힙 크기는 최대 메모리 설정에서 지정하세요: $a"}
+            val named=option.matchEntire(a)?.groupValues?.get(1)
+            val ok=a in plain || flag.matches(a) || size.matches(a) || module.matches(a) ||
+                (named!=null && named !in unsafeOptions) || (property.matches(a) && !unsafeProperties.containsMatchIn(a))
+            require(ok) {"허용되지 않는 JVM 인수입니다: $a (경로·URL·에이전트·명령 실행 옵션은 쓸 수 없습니다)"}
+        }
+        return args
     }
 }

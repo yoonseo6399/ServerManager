@@ -70,11 +70,11 @@ class RunnerFolders(private val home:Path) {
         require(jar.endsWith(".jar") && '/' !in jar && '\\' !in jar && ':' !in jar)
         val file=FileInventory.safePath(directory(id),jar)
         require(file.isRegularFile() && !Files.isSymbolicLink(file)) { "선택한 서버 JAR가 없습니다: $jar" }
-        return listOf(java,"-Xms512M","-Xmx${instance.memoryMb}M","-jar",file.toString(),"nogui")
+        return listOf(java,"-Xms512M","-Xmx${instance.memoryMb}M")+JvmArgs.validate(instance.jvmArgs)+listOf("-jar",file.toString(),"nogui")
     }
     fun requiredJava(id:String,instance:Instance):Int {
         if(!custom(id) || directory(id).resolve("server-manager-runtime.json").exists())return Launchers.requiredJava(instance,directory(id))
-        return config(id)!!.getProperty("requiredJava","21").toInt().also {require(it in setOf(17,21,25)) { "필요 Java 버전을 확인하세요" }}
+        return config(id)!!.getProperty("requiredJava","21").toInt().also {require(it in Launchers.supportedJava) { "필요 Java 버전을 확인하세요" }}
     }
     fun prepareRuntime(id:String,instance:Instance) {
         if(!custom(id) || !initial(id))return

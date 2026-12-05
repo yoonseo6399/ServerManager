@@ -25,6 +25,10 @@ class Api(private val manager: ServerManager,private val accounts:AuthStore,priv
     @GetMapping("/version-catalog") fun versionCatalog(@RequestParam(defaultValue="false") refresh:Boolean,@RequestParam(defaultValue="NeoForge") loader:String,@RequestParam(defaultValue="1.21.1") minecraft:String)=manager.versionCatalog(refresh,loader,minecraft)
     @GetMapping("/minecraft-versions") fun minecraftVersions(@RequestParam(defaultValue="NeoForge") loader:String,@RequestParam(defaultValue="false") refresh:Boolean)=manager.minecraftVersions(loader,refresh)
     @GetMapping("/memory") fun memory()=manager.capacity()
+    @GetMapping("/instances/{id}/runtime") fun runtime(@PathVariable id:String,authentication:org.springframework.security.core.Authentication):Map<String,Any?> {
+        require(accounts.allowed(authentication.name,id,false)) {"이 서버에 접근할 권한이 없습니다"}
+        return manager.runtimeView(id)
+    }
     @GetMapping("/instances") fun list(authentication:org.springframework.security.core.Authentication)=manager.list().filter { accounts.allowed(authentication.name,(it["config"] as Instance).id,false) }
     @PostMapping("/instances") fun create(@RequestBody req: CreateRequest)=manager.create(req)
     @PutMapping("/instances/{id}") fun update(@PathVariable id: String,@RequestBody req: CreateRequest)=manager.update(id,req)
