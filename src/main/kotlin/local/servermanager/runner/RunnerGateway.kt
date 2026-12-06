@@ -37,7 +37,8 @@ data class RunnerMessage(val type:String,val instanceId:String?=null,val state:S
 @Service
 class RunnerGateway(private val registry:RunnerRegistry,private val manager:ServerManager,private val network:GameNetwork?=null,private val directRelay:DirectRelayService?=null):AbstractWebSocketHandler(),RemoteController {
     private val logger=org.slf4j.LoggerFactory.getLogger(RunnerGateway::class.java)
-    private val mapper=jacksonObjectMapper()
+    // A newer runner may add message fields; ignore them instead of dropping its messages.
+    private val mapper=jacksonObjectMapper().configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,false)
     private val sessions=ConcurrentHashMap<String,WebSocketSession>()
     private val tokens=ConcurrentHashMap<String,String>()
     private val tcpRelays=ConcurrentHashMap<String,TcpRelayPeer>()
@@ -63,6 +64,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
     private val workspaceRequests=ConcurrentHashMap<String,PendingWorkspace>()
     private val extendedLogRunners=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val runtimeUpdateRunners=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val runtimeReports=ConcurrentHashMap<String,RunnerRuntimeReport>()
     private val liveFileRunners=ConcurrentHashMap.newKeySet<String>()
     private val workspaceSlots=java.util.concurrent.Semaphore(32)
     private data class PendingLlm(val runner:String,val future:java.util.concurrent.CompletableFuture<com.fasterxml.jackson.databind.JsonNode>,val progress:(QwenProgress)->Unit={})
@@ -205,7 +207,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
             return
         }
         tcpRelays.remove(id)?.close()
-        liveFileRunners.remove(id);runtimeUpdateRunners.remove(id);extendedLogRunners.remove(id);extendedLlmRunners.remove(id);restartRunners.remove(id);llmRunners.remove(id);agentLlmRunners.remove(id);streamingLlmRunners.remove(id);budgetLlmRunners.remove(id);strataLlmRunners.remove(id);piLlmRunners.remove(id);memoryLlmRunners.remove(id);llmAnswered.remove(id)
+        liveFileRunners.remove(id);runtimeUpdateRunners.remove(id);runtimeReports.remove(id);extendedLogRunners.remove(id);extendedLlmRunners.remove(id);restartRunners.remove(id);llmRunners.remove(id);agentLlmRunners.remove(id);streamingLlmRunners.remove(id);budgetLlmRunners.remove(id);strataLlmRunners.remove(id);piLlmRunners.remove(id);memoryLlmRunners.remove(id);llmAnswered.remove(id)
         registry.tcpRelayCapability(id,false)
         registry.connected(id)
         directRelay?.core?.onDisconnect(id) // Consent/capability must come from this authenticated connection.
@@ -230,6 +232,10 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         when(event.type) {
             "workspace-capability" -> {val caps=event.detail.orEmpty().split(',');if("LOG_VIEW_V2" in caps)extendedLogRunners.add(id)else extendedLogRunners.remove(id);if("RUNTIME_UPDATE_V1" in caps)runtimeUpdateRunners.add(id)else runtimeUpdateRunners.remove(id);if(event.state=="LIVE_FILES_V1" && registry.active(id)!=null)liveFileRunners.add(id)else liveFileRunners.remove(id)}
             "restart-capability" -> restartCapability(id,event)
+            "runtime-capability" -> if(event.state=="JAVA_SELECT_V1" && registry.active(id)!=null && (event.detail?.length ?: 0)<=64*1024)
+                runCatching {mapper.readValue<RunnerRuntimeReport>(event.detail!!)}.getOrNull()?.let {r->
+                    runtimeReports[id]=r.copy(javas=r.javas.take(64).filter {it.path.length<=1024 && it.major in 1..99},reportedAt=System.currentTimeMillis())
+                }
             "restart-result" -> if(event.token==null && restartBoots[id]==null || event.token==restarts[id]?.requestId)restartRequests[id]?.complete(if(event.state=="ACCEPTED")null else (event.detail ?: "REFUSED").take(60))
             "relay-capability" -> {
                 registry.tcpRelayCapability(id,event.state=="TCP_V1")
@@ -349,7 +355,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
             tcpRelays.remove(id)?.close()
             udpOutboxes.remove(id)?.close();udpSessions.remove(id)?.let {runCatching {it.close()}};sable.removeRunner(id)
             tokens.remove(id);registry.disconnected(id);manager.remoteDisconnected(id);directRelay?.core?.onDisconnect(id)
-            liveFileRunners.remove(id);runtimeUpdateRunners.remove(id);extendedLogRunners.remove(id);extendedLlmRunners.remove(id);restartRunners.remove(id);llmRunners.remove(id);agentLlmRunners.remove(id);streamingLlmRunners.remove(id);budgetLlmRunners.remove(id);strataLlmRunners.remove(id);piLlmRunners.remove(id);memoryLlmRunners.remove(id);llmAnswered.remove(id);llmRequests.values.filter {it.runner==id}.forEach {it.future.completeExceptionally(IllegalStateException("실행기가 연결 해제됐습니다"))}
+            liveFileRunners.remove(id);runtimeUpdateRunners.remove(id);runtimeReports.remove(id);extendedLogRunners.remove(id);extendedLlmRunners.remove(id);restartRunners.remove(id);llmRunners.remove(id);agentLlmRunners.remove(id);streamingLlmRunners.remove(id);budgetLlmRunners.remove(id);strataLlmRunners.remove(id);piLlmRunners.remove(id);memoryLlmRunners.remove(id);llmAnswered.remove(id);llmRequests.values.filter {it.runner==id}.forEach {it.future.completeExceptionally(IllegalStateException("실행기가 연결 해제됐습니다"))}
             workspaceRequests.values.filter {it.runner==id}.forEach {it.future.completeExceptionally(IllegalStateException("실행기가 연결 해제됐습니다. 파일을 다시 확인하세요"))}
             sockets.values.filter { it.runnerId==id }.forEach { closeStream(it,false) }
         }
@@ -482,6 +488,10 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         check(connected(id)) { "실행기가 오프라인입니다" }
         return id
     }
+    override fun runnerRuntime(runnerId:String)=runtimeReports[runnerId]?.takeIf {connected(runnerId)}
+    override fun supportsJavaSelection(instance:Instance)=instance.runnerId?.let {runnerRuntime(it)}?.features?.contains(RunnerRuntimeReport.JAVA_SELECT)==true
+    override fun supportsJvmArgs(instance:Instance)=instance.runnerId?.let {runnerRuntime(it)}?.features?.contains(RunnerRuntimeReport.JVM_ARGS)==true
+    fun refreshRuntime(runnerId:String)=send(runnerId,RunnerMessage("runtime-refresh"))
     override fun supportsLiveFiles(instance:Instance)=instance.runnerId in liveFileRunners && connected(instance.runnerId!!)
     override fun supportsExtendedLogs(instance:Instance)=instance.runnerId in extendedLogRunners && connected(instance.runnerId!!)
     override fun supportsRuntimeUpdate(instance:Instance)=instance.runnerId in runtimeUpdateRunners && connected(instance.runnerId!!)

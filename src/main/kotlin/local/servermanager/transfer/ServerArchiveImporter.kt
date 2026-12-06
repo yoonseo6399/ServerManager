@@ -96,7 +96,7 @@ class ServerArchiveImporter(private val manager:ServerManager) {
     @Synchronized fun import(owner:String,req:ServerArchiveImportRequest):Map<String,Any?> {
         val state=state(req.token,owner);require(state.state=="READY") {"미리보기를 완료한 사용하지 않은 ZIP을 선택하세요"}
         Launchers.validate(req.loader,req.minecraft,req.loaderVersion)
-        require(req.requiredJava in setOf(17,21,25)) {"필요 Java 버전을 선택하세요"}
+        require(req.requiredJava in Launchers.supportedJava) {"필요 Java 버전을 선택하세요"}
         val plan=ServerArchiveFormat.inspect(directory(req.token).resolve("archive.zip"),state.filename)
         require(req.entryJar==null || (req.loader !in setOf("Forge","NeoForge") && req.entryJar in plan.jars)) {"압축파일 안의 서버 JAR를 선택하세요"}
         require(Files.getFileStore(uploads).usableSpace>=plan.bytes+reserve) {"압축 해제를 위한 디스크 여유 공간이 부족합니다"}

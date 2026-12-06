@@ -86,7 +86,7 @@ object ServerArchiveFormat {
         }
         if(jar==null)jar=if("server.jar" in jars)"server.jar" else jars.singleOrNull()
         if(loader==null || minecraft==null || version==null)warnings.add("서버 종류·Minecraft·로더 버전 중 인식하지 못한 값은 직접 지정하세요. JAR 파일 이름만으로 서버 종류를 확정하지 않습니다.")
-        val required=metadata?.path("requiredJava")?.asInt()?.takeIf {it in setOf(17,21,25)}
+        val required=metadata?.path("requiredJava")?.asInt()?.takeIf {it in Launchers.supportedJava}
         if(required==null)warnings.add("필요 Java 버전을 확인하세요. 기본 선택값 21은 이 ZIP의 Java 요구사항을 검증한 값이 아닙니다.")
         warnings.add("실행 파일이 없으면 가져온 뒤 공식 런처를 설치해야 합니다. 기존 서버 파일은 자동으로 다운로드·재설치하지 않습니다.")
         ServerArchivePlan(prefix.trimEnd('/').substringAfterLast('/').take(80).ifBlank {filename.dropLast(4).take(80)},prefix,files.size,files.sumOf {it.size},loader,minecraft,version,jar,required,jars,warnings)

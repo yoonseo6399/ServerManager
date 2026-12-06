@@ -138,7 +138,8 @@ object RunnerMain {
 class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,updateService:RunnerUpdater?=null,private val supervisedRestart:Boolean=System.getenv("RUNNER_BOOTSTRAP_PROTOCOL")?.toIntOrNull()?.let {it>=1}==true):WebSocket.Listener {
     private val serviceBootId=UUID.randomUUID().toString()
     internal var restartProcess:()->Unit={kotlin.system.exitProcess(75)}
-    private val mapper=jacksonObjectMapper()
+    // A newer manager may add fields to messages and instances; ignore them instead of dropping the whole command.
+    private val mapper=jacksonObjectMapper().configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,false)
     private val client=HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(15)).build()
     private val workers=Executors.newCachedThreadPool()
     @Volatile private var updatePauseRequested=false
@@ -158,6 +159,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         }
     } else null
     @Volatile private var lastUpdateCheck=0L
+    internal val javaRuntimes:JavaRuntimes by lazy {JavaRuntimes(Path.of(javaBin()),identity.platform=="WINDOWS")}
+    @Volatile private var lastRuntimeReport=0L
     private val connection=AtomicReference<WebSocket?>()
     @Volatile private var closed=CountDownLatch(1)
     private val textBuffer=StringBuilder()
@@ -249,6 +252,15 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         val process=ProcessHandle.of(pid).orElse(null) ?: return false
         return process.isAlive && process.info().startInstant().orElse(null)?.toEpochMilli()==started
     }
+    private fun committedHeapMb()=processes.values.filter { it.isAlive }.sumOf { p -> configs.values.firstOrNull { processes[it.id]===p }?.memoryMb?.toLong() ?: 0 }
+    /** Java list + memory of this machine, so the manager can offer real choices and limits instead of its own. */
+    internal fun reportRuntime(rescan:Boolean=false) {
+        lastRuntimeReport=System.currentTimeMillis()
+        runCatching {
+            val report=RunnerRuntimeReport(javaRuntimes.list(rescan),RunnerMemory.current(committedHeapMb()),features=RunnerRuntimeReport.CURRENT)
+            send(RunnerMessage("runtime-capability",state="JAVA_SELECT_V1",detail=mapper.writeValueAsString(report)))
+        }
+    }
     private fun javaBin()=Path.of(System.getProperty("java.home"),"bin",if(identity.platform=="WINDOWS") "java.exe" else "java").toString()
     private fun signingKey()=KeyFactory.getInstance("Ed25519").generatePrivate(PKCS8EncodedKeySpec(Base64.getUrlDecoder().decode(identity.privateKey)))
     // ---- Resident game host -------------------------------------------------------------------------------------
@@ -322,6 +334,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             if(restartForUpdate()) kotlin.system.exitProcess(75)
             tryReplaceHost()
             send(RunnerMessage("heartbeat",version=version()));sable.heartbeat()
+            if(now-lastRuntimeReport>=30_000)workers.submit {reportRuntime()}
             val resident=hosted
             if(resident==null)directRelay.tick()
             else if(System.nanoTime()-lastHostedRelayReport>=java.util.concurrent.TimeUnit.SECONDS.toNanos(10)) {
@@ -571,9 +584,11 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 runCatching { mapper.readValue<RunnerMessage>(raw) }.getOrNull()?.let { message ->
                     when(message.type) {
                         "sable-config" -> {sable.enabled=message.state=="ON"}
+                        "runtime-refresh" -> workers.submit {reportRuntime(rescan=true)}
                         "sable-registered" -> message.token?.let {sableRegistrations[it]?.complete(message.state=="OK")}
 
                         "session" -> { sessionToken=message.token;tcpRelay?.close();tcpRelay=if(tcpRelayAllowed)TcpRelayPeer(::send,::sendBinary) else null
+                            lastRuntimeReport=0L;workers.submit {reportRuntime()}
                             send(RunnerMessage("workspace-capability",state="LIVE_FILES_V1",detail="LOG_VIEW_V2,RUNTIME_UPDATE_V1"));send(RunnerMessage("restart-capability",state=if(supervisedRestart)"RESTART_V2" else "OFF",detail=serviceBootId));send(RunnerMessage("update-capability",state=if(updater!=null)"RELEASE_SELECTION_V1" else "OFF",detail=if(updater?.rollbackSupported==true)"ROLLBACK_V1" else null));confirmActivation();hosted?.relaySession() ?: directRelay.onSession();reportUpdateDetail();send(RunnerMessage("relay-capability",state=if(tcpRelayAllowed)"TCP_V1" else "OFF"));send(RunnerMessage("llm-capability",state=if(llmAllowed)"OLLAMA_AGENT_V3" else "OFF",detail="CONTEXT_TOOLS_V1",command="STRATA_V1",version="PI_PROVIDER_V1",token="AGENT_SAFETY_PROFILE_V1"));send(RunnerMessage("llm-context-capability",version="KV_CONTEXT_V1"));reportUpdate();recoverStates() }
                         "relay-config" -> {
                             val port=message.detail?.toIntOrNull()
@@ -785,7 +800,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             val props=base.resolve("server.properties");if(!props.exists())props.writeText("server-ip=127.0.0.1\nserver-port=${instance.port}\nenable-query=false\n")
             base.resolve("eula.txt").writeText("eula=true\n")
             val installer=LauncherInstaller(LauncherCatalog(home.resolve("launcher-catalogs")))
-            installer.install(instance.copy(javaPath=javaBin()),base,instanceRoot(id).resolve("installer.jar"),{args->
+            val installJava=instance.runnerJava?.let {javaRuntimes.select(8,it).path} ?: javaBin()
+            installer.install(instance.copy(javaPath=installJava),base,instanceRoot(id).resolve("installer.jar"),{args->
                 val process=ProcessBuilder(args).directory(base.toFile()).redirectErrorStream(true).start();installationProcesses[id]=process
                 try {process.inputStream.bufferedReader().useLines {lines->lines.forEach {line->send(RunnerMessage("log",id,"output",version(),line.take(4096)))}};process.waitFor()}
                 finally{installationProcesses.remove(id,process)}
@@ -940,13 +956,14 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     private fun startProcess(instance:Instance,onSpawned:()->Unit) { synchronized(lifecycle) {
         updateCheckpoint()
         val id=instance.id
-        val current=processes.values.filter { it.isAlive }.sumOf { p -> configs.values.firstOrNull { processes[it.id]===p }?.memoryMb?.toLong() ?: 0 }
-        val os=java.lang.management.ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
-        val limit=maxOf(0L,os.totalMemorySize/(1024*1024)-maxOf(1024L,os.totalMemorySize/(1024*1024)/10)-current)
+        val limit=RunnerMemory.current(committedHeapMb()).startableHeapMb
         require(instance.memoryMb.toLong() in 512L..limit) { "실행기 메모리가 부족합니다 (최대 $limit MiB)" }
-        val java=javaBin()
+        val required=if(instance.diagnosticSession!=null)Launchers.requiredJava(instance,serverDir(id)) else folders.requiredJava(id,instance)
+        val selected=javaRuntimes.select(required,instance.runnerJava)
+        val java=selected.path
         val args=if(instance.diagnosticSession!=null)Launchers.arguments(instance,serverDir(id),java,identity.platform=="WINDOWS") else folders.arguments(id,instance,java,identity.platform=="WINDOWS")
-        Launchers.verifyJava(java,if(instance.diagnosticSession!=null)Launchers.requiredJava(instance,serverDir(id)) else folders.requiredJava(id,instance))
+        Launchers.verifyJava(java,required)
+        send(RunnerMessage("log",id,"output",version(),"[Server Manager] Java ${selected.major} (${selected.version}${selected.vendor?.let {" · $it"} ?: ""}) · ${if(instance.runnerJava==null)"자동 선택" else "설정에서 선택"} · $java"))
         ServerSocket().use {it.bind(InetSocketAddress("127.0.0.1",instance.port))}
         val properties=serverDir(id).resolve("server.properties")
         val values=Properties();properties.inputStream().use { values.load(it) }
