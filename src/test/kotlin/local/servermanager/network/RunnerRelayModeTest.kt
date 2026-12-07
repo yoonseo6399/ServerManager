@@ -94,6 +94,21 @@ class RunnerRelayModeTest {
         assertEquals(mapOf("t1" to "DENIED","t2" to "DENIED","t3" to "OK"),replies)
     }
 
+    @Test fun `the hub dials itself locally and remote runners are warned about a private hub address`() {
+        val w=World();w.enable {copy(agentHost="192.168.45.110")}
+        w.manager.reconcile()
+        assertEquals(listOf(hub to "127.0.0.1"),w.agentConfig(hub)!!.relays.map {it.relayId to it.host},"hub agent must not depend on the advertised address")
+        assertEquals(listOf(hub to "192.168.45.110"),w.agentConfig(third)!!.relays.map {it.relayId to it.host})
+        val rows=w.manager.modesView().associateBy {it.runnerId}
+        assertTrue(rows.getValue(third).notes.any {"192.168.45.110" in it && "포트포워딩" in it},rows.getValue(third).notes.toString())
+        // Choosing DIRECT for the hub machine is shown as chosen, not silently reverted.
+        w.manager.setRunnerMode(hub,RelayMode.DIRECT,publicHost="hub.example.net")
+        val hubRow=w.manager.modesView().first {it.runnerId==hub}
+        assertEquals(RelayMode.DIRECT,hubRow.mode);assertTrue(hubRow.isHub);assertTrue(hubRow.notes.isNotEmpty())
+        w.manager.save(DirectRelaySave(w.store.config().copy(agentHost="1.236.169.2"),w.store.revision()))
+        assertTrue(w.manager.modesView().first {it.runnerId==third}.notes.isEmpty())
+    }
+
     @Test fun `the central hub serves its own servers through itself`() {
         val w=World();w.enable()
         w.manager.setRunnerMode(hub,RelayMode.DIRECT,publicHost="x.example.net")

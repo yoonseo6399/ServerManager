@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {api} from './http';
 
-export type RunnerModeView={runnerId:string;name:string;mode:'MANAGER'|'HUB'|'DIRECT';configured?:string|null;connected:boolean;consentAllowed:boolean;publicHost:string;dnsTarget?:string|null;servers:number;problems:string[]};
+export type RunnerModeView={runnerId:string;name:string;mode:'MANAGER'|'HUB'|'DIRECT';configured?:string|null;connected:boolean;consentAllowed:boolean;publicHost:string;dnsTarget?:string|null;servers:number;problems:string[];isHub?:boolean;notes?:string[]};
 
 const LABEL:Record<string,string>={MANAGER:'관리웹 경유',HUB:'중앙 허브 경유',DIRECT:'직접 노출'};
 const HELP:Record<string,string>={
@@ -25,7 +25,7 @@ export function RunnerRelayModes({modes,hubName,enabled,busy,run}:{modes:RunnerM
   <p className="muted">실행기마다 플레이어가 어느 경로로 들어올지 정합니다. 선택한 경로만 열리며 다른 경로로는 접속되지 않습니다. 중앙 허브: {hubName||'미지정'}.{!enabled&&' 직접 중계가 꺼져 있어 지금은 모든 실행기가 관리웹을 경유합니다.'}</p>
   <table><thead><tr><th>실행기</th><th>서버</th><th>경로</th><th>공개 주소 (직접 노출)</th><th>DNS 대상</th><th>상태</th></tr></thead><tbody>
    {modes.map(m=><tr key={m.runnerId}>
-    <td>{m.name}{!m.connected&&' · 오프라인'}</td>
+    <td>{m.name}{m.isHub&&' · 중앙 허브'}{!m.connected&&' · 오프라인'}</td>
     <td>{m.servers}</td>
     <td><select aria-label={`${m.name} 접속 경로`} disabled={busy||!enabled} value={m.mode} onChange={e=>save(m,e.target.value)}>
      {(['MANAGER','HUB','DIRECT'] as const).map(k=><option key={k} value={k}>{LABEL[k]}</option>)}
@@ -33,7 +33,7 @@ export function RunnerRelayModes({modes,hubName,enabled,busy,run}:{modes:RunnerM
     <td><input aria-label={`${m.name} 공개 주소`} disabled={busy||!enabled} placeholder="play.example.com 또는 공인 IP" value={hosts[m.runnerId]??m.publicHost} onChange={e=>setHosts({...hosts,[m.runnerId]:e.target.value})}/>
      {m.mode==='DIRECT'&&(hosts[m.runnerId]??m.publicHost)!==m.publicHost&&<button disabled={busy} onClick={()=>save(m,'DIRECT')}>주소 저장</button>}</td>
     <td>{m.mode==='MANAGER'?'게임 네트워크 대상 호스트':m.dnsTarget||'미설정'}</td>
-    <td>{m.problems.length?<ul>{m.problems.map(p=><li key={p}>{p}</li>)}</ul>:'정상'}</td>
+    <td>{m.problems.length?<ul>{m.problems.map(p=><li key={p}>{p}</li>)}</ul>:'정상'}{!!m.notes?.length&&<ul className="muted">{m.notes.map(n=><li key={n}>{n}</li>)}</ul>}</td>
    </tr>)}
   </tbody></table>
   <p className="muted">직접 노출로 바꾸려면 아래 공개 주소를 먼저 입력한 뒤 경로를 선택하세요. Cloudflare 자동 DNS를 쓰면 서버마다 선택한 경로의 주소로 레코드를 갱신합니다.</p>
