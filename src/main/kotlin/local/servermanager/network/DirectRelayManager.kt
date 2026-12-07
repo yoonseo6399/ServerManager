@@ -371,9 +371,12 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
         val impacted=reports[runner]?.hub?.agents?.sumOf {it.streams} ?: 0
         cuts[runner]=clock();store.bumpEpochs {r,_->r==runner};reconcile();return impacted
     }
-    fun sableStatus(instance:String):SableRelayStatus {
+    /**
+     * Called while building the server list, so it must not call [RelayWorld.routes] (which builds that list again).
+     * The caller passes the instance's runner.
+     */
+    fun sableStatus(instance:String,runner:String?):SableRelayStatus {
         val c=config();if(!c.enabled || !c.sableUdpEnabled)return SableRelayStatus("OFF")
-        val runner=world.routes().firstOrNull {it.first==instance}?.second
         if(runner!=null && modeOf(runner)==RelayMode.MANAGER)return SableRelayStatus("OFF",message="관리웹 경유 실행기입니다")
         val id=(if(runner!=null && modeOf(runner)==RelayMode.DIRECT)runner else c.relayRunnerId) ?: return SableRelayStatus("WAITING",message="중계 실행기를 선택하세요")
         return reports[id]?.hub?.sableInstances?.get(instance) ?: reports[id]?.hub?.sableUdp?.takeIf {it.state=="ERROR"} ?:  SableRelayStatus("WAITING",message="직접 UDP 중계 보고를 기다리고 있습니다. TCP 대체 통신을 사용합니다")

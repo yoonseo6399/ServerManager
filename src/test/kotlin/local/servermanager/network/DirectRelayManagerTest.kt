@@ -145,7 +145,7 @@ class DirectRelayManagerTest {
         assertTrue(view.sableUdpCapable)
         assertEquals(listOf("TCP","UDP","TCP"),view.router.map {it.protocol})
         assertEquals(listOf(w.h.gamePort,w.h.gamePort,w.secure),view.router.map {it.externalPort})
-        assertEquals("WAITING",w.h.manager.sableStatus(w.inst).state)
+        assertEquals("WAITING",w.h.manager.sableStatus(w.inst,w.game.id).state)
         w.h.manager.onDisconnect(w.game.id)
         assertFailsWith<IllegalArgumentException>{w.h.manager.save(DirectRelaySave(next,w.h.store.revision()))}
         // TCP mode can still be selected while an old host is waiting for an idle update.
@@ -158,7 +158,7 @@ class DirectRelayManagerTest {
         await("TCP tunnel up",tick=w.h::pump){w.h.manager.view().relays.single {it.runnerId==w.relay.id}.diagnostics.getValue("portConflict").status=="OK" && w.h.manager.view().agents.any {it.relays.any {a->a.state=="CONNECTED"}}}
         player(w.h.gamePort).use {s->
             assertTrue(roundTrip(s,"TCP during UDP conflict"));assertFalse(w.h.manager.isReady(w.relay.id))
-            assertEquals("ERROR",w.h.manager.sableStatus(w.inst).state)
+            assertEquals("ERROR",w.h.manager.sableStatus(w.inst,w.game.id).state)
             blocker.close()
             await("UDP retry recovers",tick=w.h::pump){w.h.manager.isReady(w.relay.id)}
             assertTrue(roundTrip(s,"TCP after UDP retry"))
@@ -174,8 +174,8 @@ class DirectRelayManagerTest {
         val body=RunnerRelayReport(w.relay.consent.read(),RelayHubStatus(true,w.h.gamePort,true,w.secure,1,emptyList(),emptyList(),emptyMap(),emptyMap(),null,
             SableRelayStatus("CONNECTED",1),mapOf("another" to SableRelayStatus("CONNECTED",1))),emptyList(),true,true)
         w.h.manager.onRunnerMessage(w.relay.id,RunnerMessage("drp-status",version="DRP1_UDP1",detail=mapper.writeValueAsString(body)))
-        assertEquals("WAITING",w.h.manager.sableStatus(w.inst).state)
-        assertEquals("CONNECTED",w.h.manager.sableStatus("another").state)
+        assertEquals("WAITING",w.h.manager.sableStatus(w.inst,w.game.id).state)
+        assertEquals("CONNECTED",w.h.manager.sableStatus("another",null).state)
     }
 
     @Test fun `default install is not allowed and a remote owner cannot enable the relay`() {
