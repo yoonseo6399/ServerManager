@@ -2,12 +2,13 @@ import {useEffect,useRef,useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
 import {SaveBar} from './SaveBar';
+import {RunnerRelayModes,type RunnerModeView} from './RunnerRelayModes';
 type UdpStatus={state:string;connections:number;dropped:number;message:string};
 type VoiceRoute={instanceId:string;publicPort:number;localPort:number};
 type VoiceServer={runnerId?:string|null;instanceId:string;name:string;capable:boolean;localStatus?:UdpStatus|null};
 type Relay={voicechatCapable?:boolean;voicechat?:Record<string,UdpStatus>;sableUdpCapable?:boolean;sableUdp?:UdpStatus|null;runnerId:string;name:string;consentAllowed:boolean;active:boolean;ready:boolean;connected:boolean;capable:boolean;streams:number;impactIfCut:string;router:{label:string;externalPort:number;internalAddress:string;internalPort:number;protocol?:string}[];diagnostics:Record<string,{status:string;detail:string}>};
 type Config={voicechat?:VoiceRoute[];sableUdpEnabled?:boolean;enabled:boolean;relayRunnerId:string|null;candidateRunnerId:string|null;securePort:number;agentHost:string;publicHost:string;graceSeconds:number;retiring:Record<string,number>;relayHosts:Record<string,{agentHost:string;publicHost:string}>};
-type View={voicechatServers?:VoiceServer[];revision:number;phase:string;message:string;gamePort?:number;sableUdpBlockers?:string[];config:Config;relays:Relay[];agents:{runnerId:string;name:string;relays:{relayId:string;state:string;reason:string|null;streams:number}[]}[]};
+type View={modes?:RunnerModeView[];voicechatServers?:VoiceServer[];revision:number;phase:string;message:string;gamePort?:number;sableUdpBlockers?:string[];config:Config;relays:Relay[];agents:{runnerId:string;name:string;relays:{relayId:string;state:string;reason:string|null;streams:number}[]}[]};
 const eligible=(r:Relay)=>r.connected&&r.capable&&r.consentAllowed;
 const availability=(r:Relay)=>!r.connected?' · 오프라인':!r.capable?' · 상태 보고 대기 / 업데이트 확인':!r.consentAllowed?' · 로컬 허용 필요':'';
 export function DirectRelaySettings(){
@@ -28,6 +29,7 @@ export function DirectRelaySettings(){
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   <p role="status">{view?`${view.phase} · ${view.message}`:'중계 상태를 불러오는 중입니다…'}</p>
   {config&&view&&<>
+   <RunnerRelayModes modes={view.modes||[]} hubName={view.relays.find(r=>r.runnerId===view.config.relayRunnerId)?.name||null} enabled={view.config.enabled&&!dirty.current} busy={busy} run={run}/>
    <p aria-label="공유 게임 접속 포트">플레이어 접속·SRV 포트: <strong>{view.gamePort??view.relays[0]?.router[0]?.externalPort??'미확인'}</strong>. 아래 ‘공통 접속 주소·포트·DNS’의 공유 게임 포트에서 변경합니다. 실행기 연결 포트와는 별개입니다.</p>
    {first?<>
     <label>최초 중계 실행기<select disabled={busy} aria-label="최초 중계 실행기" value={config.relayRunnerId||''} onChange={e=>edit({...config,relayRunnerId:e.target.value||null})}><option value="">선택하세요</option>{options()}</select></label>

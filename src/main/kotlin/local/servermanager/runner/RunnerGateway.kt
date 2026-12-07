@@ -195,7 +195,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
     private val io=Executors.newCachedThreadPool()
     private data class GameStream(val id:Int,val runnerId:String,val instanceId:String,val socket:Socket,val opened:CountDownLatch=CountDownLatch(1))
     @jakarta.annotation.PreDestroy fun closeDatagrams(){tcpRelays.values.forEach {it.close()};tcpRelays.clear();sable.close();udpOutboxes.values.forEach {it.close()};udpOutboxes.clear();udpSessions.values.forEach {runCatching {it.close()}};udpSessions.clear()}
-    @PostConstruct fun attach() { manager.attachRemoteController(this);RemoteLlm.provider=::llmChat;RemoteLlm.conversationProvider=::llmConversation;RemoteLlm.budgetConversationProvider=::llmBudgetConversation;RemoteLlm.modelLimitProvider={size,pinned->val id=pinned ?: streamingLlmRunners.sorted().firstOrNull {llmReady(it)};id?.let {llmAdmin(it,"probe").path("modelLimits").path(size).asInt().takeIf {value->value>0}}};directRelay?.sender={id,message->send(id,message)};directRelay?.connectedCheck={connected(it)} }
+    @PostConstruct fun attach() { manager.attachRemoteController(this);RemoteLlm.provider=::llmChat;RemoteLlm.conversationProvider=::llmConversation;RemoteLlm.budgetConversationProvider=::llmBudgetConversation;RemoteLlm.modelLimitProvider={size,pinned->val id=pinned ?: streamingLlmRunners.sorted().firstOrNull {llmReady(it)};id?.let {llmAdmin(it,"probe").path("modelLimits").path(size).asInt().takeIf {value->value>0}}};directRelay?.sender={id,message->send(id,message)};directRelay?.connectedCheck={connected(it)};directRelay?.core?.onModesChanged={applyRunnerModes()};network?.targetFor={i->i.runnerId?.let {directRelay?.core?.dnsTargetFor(it)}} }
     override fun afterConnectionEstablished(session:WebSocketSession) {
         val id=session.attributes["runnerId"] as? String ?: run { session.close(CloseStatus.POLICY_VIOLATION);return }
         if(session.attributes["sableUdp"]==true) {
@@ -429,7 +429,25 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         activeRoutes[instance.id]=runnerId
         config.relayRunnerId?.let {syncTcpRelay(it)}
     }
+    private fun relayMode(runnerId:String)=directRelay?.core?.modeOf(runnerId) ?: RelayMode.MANAGER
+    /**
+     * Keeps the manager's shared port for MANAGER-mode runners only. Runners switched away stop receiving new
+     * players here at once (live connections finish); runners switched to MANAGER get their running servers routed.
+     */
+    @Synchronized fun applyRunnerModes() {
+        val running=manager.list().mapNotNull {row->(row["config"] as Instance).takeIf {it.runnerId!=null && row["state"] in setOf("STARTING","RUNNING","TRANSFERRING")}}
+        activeRoutes.entries.filter {relayMode(it.value)!=RelayMode.MANAGER}.map {it.key}.forEach {activeRoutes.remove(it);listeners.remove(it)?.close()}
+        running.filter {relayMode(it.runnerId!!)==RelayMode.MANAGER && !activeRoutes.containsKey(it.id) && !listeners.containsKey(it.id) && connected(it.runnerId!!)}.forEach {i->
+            runCatching {openRelay(i,i.runnerId!!)}.onFailure {logger.warn("Manager relay for {} not opened: {}",i.id,it.message)}
+            if(runCatching {SignedUpdates.compare(registry.active(i.runnerId!!)?.version ?: "unknown","0.4.6")>=0}.getOrDefault(false))
+                send(i.runnerId!!,RunnerMessage("sable-config",state=if(network?.config()?.enabled==true && network.config().sableUdpEnabled)"ON" else "OFF"))
+        }
+        network?.config()?.relayRunnerId?.let {syncTcpRelay(it)}
+        if(activeRoutes.isEmpty()){sharedListener?.close();sharedListener=null;sable.close()}
+    }
     private fun openRelay(instance:Instance,runnerId:String) {
+        // HUB/DIRECT runners are reached through the direct relay only; the manager port must not be a second way in.
+        if(relayMode(runnerId)!=RelayMode.MANAGER)return
         if(network?.config()?.enabled==true){openSharedRelay(instance,runnerId);return}
         if(listeners.containsKey(instance.id))return
         val listener=ServerSocket();listener.reuseAddress=false
@@ -439,7 +457,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         io.submit {while(!listener.isClosed){val socket=runCatching {listener.accept()}.getOrNull() ?: break;relayPlayer(socket,instance.id,runnerId)}}
     }
     override fun sableStatus(instance:Instance):SableRelayStatus {
-        if(directRelay?.core?.store?.config()?.enabled==true)return directRelay.core.sableStatus(instance.id)
+        if(directRelay?.core?.store?.config()?.enabled==true && instance.runnerId?.let {relayMode(it)}!=RelayMode.MANAGER)return directRelay.core.sableStatus(instance.id)
         if(network?.config()?.sableUdpEnabled!=true)return SableRelayStatus("OFF")
         val runner=instance.runnerId ?: return SableRelayStatus("UNSUPPORTED",message="원격 실행기를 선택하세요")
         if(!runCatching {SignedUpdates.compare(registry.active(runner)?.version ?: "unknown","0.4.6")>=0}.getOrDefault(false))return SableRelayStatus("UNSUPPORTED",message="실행기 0.4.6 이상이 필요합니다")
@@ -450,7 +468,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
     override fun reservedGamePorts(runnerId:String?):Set<Int> {
         val shared=network?.config() ?: return emptySet()
         val direct=directRelay?.core?.store?.config()
-        val relayHosts=if(direct?.enabled==true)listOfNotNull(direct.relayRunnerId,direct.candidateRunnerId)+direct.retiring.filterValues {it>System.currentTimeMillis()}.keys else emptyList()
+        val relayHosts=if(direct?.enabled==true)listOfNotNull(direct.relayRunnerId,direct.candidateRunnerId)+direct.retiring.filterValues {it>System.currentTimeMillis()}.keys+listOfNotNull(runnerId?.takeIf {relayMode(it)==RelayMode.DIRECT}) else emptyList()
         val relayPorts=if(shared.enabled && (if(direct?.enabled==true)runnerId in relayHosts else runnerId==shared.relayRunnerId))
             listOfNotNull(shared.port,direct?.securePort?.takeIf {direct.enabled}) else emptyList()
         val publicVoice=if(runnerId in relayHosts)direct?.voicechat?.map {it.publicPort} ?: emptyList() else emptyList()
@@ -521,7 +539,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         if(instance.diagnosticSession!=null)check(runCatching {SignedUpdates.compare(registry.active(id)?.version ?: "unknown","0.4.3")>=0}.getOrDefault(false)) {"격리 모드 검사를 위해 실행기를 0.4.3 이상으로 업데이트하세요"}
         openRelay(instance,id)
         if(runCatching {SignedUpdates.compare(registry.active(id)?.version ?: "unknown","0.4.6")>=0}.getOrDefault(false))
-            send(id,RunnerMessage("sable-config",state=if(network?.config()?.enabled==true && network.config().sableUdpEnabled)"ON" else "OFF"))
+            send(id,RunnerMessage("sable-config",state=if(relayMode(id)==RelayMode.MANAGER && network?.config()?.enabled==true && network.config().sableUdpEnabled)"ON" else "OFF"))
         sableStates.remove(instance.id)
         if(!send(id,RunnerMessage("start",instanceId=instance.id,detail=mapper.writeValueAsString(instance)))) {
             completed(instance);error("실행기에 시작 명령을 전달하지 못했습니다")
