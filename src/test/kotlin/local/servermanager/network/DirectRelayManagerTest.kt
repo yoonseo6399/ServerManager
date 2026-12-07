@@ -99,6 +99,17 @@ class DirectRelayManagerTest {
         assertTrue(echo.seen.any {"via-own-port" in it})
     }
 
+    @Test fun `a changed hub address reaches agents that are already retrying, without a runner restart`() {
+        val w=world()
+        // Like a hub address that only works on the hub's LAN: the remote game runner keeps timing out.
+        enable(w,agentHost="192.0.2.1")
+        await("agent is retrying the unreachable address",timeout=12000,tick=w.h::pump){w.h.manager.view().agents.any {a->a.runnerId==w.game.id && a.relays.any {it.state.toString()=="UNREACHABLE"}}}
+        assertFalse(w.h.manager.isReady(w.relay.id))
+        w.h.manager.save(DirectRelaySave(w.h.store.config().copy(agentHost="127.0.0.1"),w.h.store.revision()))
+        await("agent uses the new address",timeout=20000,tick=w.h::pump){w.h.manager.isReady(w.relay.id)}
+        player(w.h.gamePort).use {assertTrue(roundTrip(it,"after-address-change"))}
+    }
+
     @Test fun `registered devices remain visible before their first report without assuming consent`() {
         val h=Harness(DirectRelayStore(Files.createTempDirectory("relay-empty-registry")),6700);h.build()
         val fresh=id();val offline=id()
