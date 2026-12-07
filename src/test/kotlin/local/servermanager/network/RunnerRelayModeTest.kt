@@ -17,7 +17,7 @@ class RunnerRelayModeTest {
     private val edward=UUID.randomUUID().toString()    // e.g. Edward → MANAGER
     private val third=UUID.randomUUID().toString()     // default → HUB
 
-    private inner class World(val dir:java.nio.file.Path=Files.createTempDirectory("modes")):RelayWorld {
+    private open inner class World(val dir:java.nio.file.Path=Files.createTempDirectory("modes")):RelayWorld {
         val sent=CopyOnWriteArrayList<Pair<String,RunnerMessage>>()
         val online=mutableSetOf(hub,mini,edward,third)
         val routes=listOf(Triple("s-hub",hub,listOf("hub.example.com")),Triple("s-mini",mini,listOf("mini.example.com")),
@@ -38,6 +38,27 @@ class RunnerRelayModeTest {
         fun enable(extra:DirectRelayConfig.()->DirectRelayConfig={this}) {
             allow(hub);manager.save(DirectRelaySave(DirectRelayConfig(true,hub,agentHost="hub.example.net",publicHost="hub.example.net").extra(),store.revision()))
         }
+    }
+
+    @Test fun `sable status is safe to call while the server list is being built`() {
+        // In the app, routes() builds the server list, and each list row asks for its Sable status.
+        // A status lookup that calls routes() again recursed until StackOverflowError (beta.39).
+        val dir=Files.createTempDirectory("modes-reentry")
+        val depth=java.util.concurrent.atomic.AtomicInteger()
+        lateinit var w:World
+        w=object:World(dir) {
+            override fun routes():List<Triple<String,String,List<String>>> {
+                check(depth.incrementAndGet()<=1) {"routes() re-entered while building the server list"}
+                try {return super.routes().onEach {(instance,runner,_)->manager.sableStatus(instance,runner)}} finally {depth.decrementAndGet()}
+            }
+        }
+        w.enable {copy(sableUdpEnabled=false)}
+        val c=w.store.config();w.store.save(DirectRelaySave(c.copy(sableUdpEnabled=true),w.store.revision()))
+        w.allow(mini);w.manager.setRunnerMode(edward,RelayMode.MANAGER)
+        assertEquals(4,w.routes().size)
+        assertEquals("OFF",w.manager.sableStatus("s-edward",edward).state)
+        assertEquals("WAITING",w.manager.sableStatus("s-third",third).state)
+        w.manager.reconcile();w.manager.view()
     }
 
     @Test fun `without per-runner choices every runner keeps the old all-HUB behaviour`() {
