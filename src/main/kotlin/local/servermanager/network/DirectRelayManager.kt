@@ -39,7 +39,7 @@ object RelayMode {
     const val DIRECT="DIRECT"
     val all=setOf(MANAGER,HUB,DIRECT)
 }
-data class RunnerModeView(val runnerId:String,val name:String,val mode:String,val configured:String?,val connected:Boolean,val consentAllowed:Boolean,val publicHost:String,val dnsTarget:String?,val servers:Int,val problems:List<String>)
+data class RunnerModeView(val runnerId:String,val name:String,val mode:String,val configured:String?,val connected:Boolean,val consentAllowed:Boolean,val publicHost:String,val dnsTarget:String?,val servers:Int,val problems:List<String>,val isHub:Boolean=false,val notes:List<String> =emptyList())
 data class RelayHostSpec(val agentHost:String="",val publicHost:String="")
 private data class DirectRelayDisk(val config:DirectRelayConfig=DirectRelayConfig(),val revision:Long=0,val epochs:Map<String,Long> =emptyMap())
 data class DirectRelaySave(val config:DirectRelayConfig,val revision:Long)
@@ -225,7 +225,8 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
             val targets=when {
                 agent !in agentIds -> emptyList()
                 direct -> listOf(agent).filter {relayUsable(it)}.map {AgentRelayTarget(it,c.relayHosts[it]?.agentHost?.ifBlank {null} ?: "127.0.0.1",c.securePort)} // its own hub
-                else -> active.keys.filter {it in centralRelays() && relayUsable(it)}.map {AgentRelayTarget(it,agentHostFor(it),c.securePort)}
+                // A runner that is also the hub dials its own hub locally, so the advertised agent address can be the public one for remote runners.
+                else -> active.keys.filter {it in centralRelays() && relayUsable(it)}.map {AgentRelayTarget(it,if(it==agent)"127.0.0.1" else agentHostFor(it),c.securePort)}
             }
             val instances=if(agent in agentIds)routes.filter {it.second==agent}.map {it.first}.toSet() else emptySet()
             val voiceHost=if(direct)publicHostFor(agent) else publicHostFor(c.relayRunnerId ?: "")
@@ -338,7 +339,18 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
                     RelayMode.HUB -> if(c.relayRunnerId==null)add("중앙 허브가 지정되지 않았습니다")
                 }
             }
-            RunnerModeView(id,world.runnerName(id),mode,c.runnerModes[id],world.connected(id),consents[id]?.allowed==true,publicHostFor(id),dnsTargetFor(id),servers,problems)
+            val hub=id==(c.relayRunnerId ?: c.candidateRunnerId)
+            // For the hub machine HUB and DIRECT are the same path (players reach this machine's own port); show what was chosen.
+            val shown=if(hub && mode==RelayMode.HUB)RelayMode.DIRECT else mode
+            val notes=buildList {
+                if(hub && mode!=RelayMode.MANAGER)add("이 실행기가 중앙 허브이므로 자기 서버는 이 컴퓨터의 공개 포트로 직접 받습니다")
+                if(mode==RelayMode.HUB && !hub) {
+                    val target=c.relayRunnerId?.let {agentHostFor(it)}.orEmpty()
+                    if(Regex("^(10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|127\\.)").containsMatchIn(target))
+                        add("이 실행기는 중앙 허브의 내부 주소 $target:${c.securePort} 로 연결합니다. 허브와 다른 네트워크에 있으면 연결할 수 없으니, 게임 실행기 연결 주소를 허브의 공인 주소로 바꾸고 공유기에서 TCP ${c.securePort}를 허브로 포트포워딩하세요")
+                }
+            }
+            RunnerModeView(id,world.runnerName(id),shown,c.runnerModes[id],world.connected(id),consents[id]?.allowed==true,publicHostFor(id),dnsTargetFor(id),servers,problems,hub,notes)
         }
     }
     private fun validateVoiceCoLocation(c:DirectRelayConfig,relay:String) {
