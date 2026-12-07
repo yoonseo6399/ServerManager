@@ -29,9 +29,9 @@ class DirectRelayManagerTest {
             Thread.ofVirtual().start {runCatching {val b=ByteArray(65536);val i=s.getInputStream();val o=s.getOutputStream();while(true){val n=i.read(b);if(n<0)break;seen.add(String(b,0,minOf(n,16)));o.write(b,0,n);o.flush()}}}}}}
         override fun close(){server.close()}
     }
-    private inner class RunnerNode(val id:String,val dir:Path,val gamePorts:Map<String,Int> =emptyMap(),val ready:()->Boolean={true}) {
+    private inner class RunnerNode(val id:String,val dir:Path,val gamePorts:Map<String,Int> =emptyMap(),val ready:()->Boolean={true},val bind:String="127.0.0.1") {
         lateinit var role:DirectRelayRunnerRole;val consent=RelayConsentStore(dir){null}
-        fun start(world:Harness){role=DirectRelayRunnerRole(dir,{m->controlBytes.addAndGet(m.detail.orEmpty().length.toLong()+64);world.toManager(id,m);true},{gamePorts[it]},{ready()},consent,longArrayOf(50,100),"127.0.0.1").also {world.nodes[id]=this};role.onSession()}
+        fun start(world:Harness){role=DirectRelayRunnerRole(dir,{m->controlBytes.addAndGet(m.detail.orEmpty().length.toLong()+64);world.toManager(id,m);true},{gamePorts[it]},{ready()},consent,longArrayOf(50,100),bind).also {world.nodes[id]=this};role.onSession()}
     }
     private inner class Harness(val store:DirectRelayStore,val gamePort:Int):RelayWorld {
         val nodes=ConcurrentHashMap<String,RunnerNode>()
@@ -76,6 +76,28 @@ class DirectRelayManagerTest {
         return World(h,relay,game,echo,freePort(),inst)
     }
     private fun enable(w:World,relay:RunnerNode=w.relay,agentHost:String="127.0.0.1")=w.h.manager.save(DirectRelaySave(DirectRelayConfig(true,relay.id,null,w.secure,agentHost,"relay.example.com"),w.h.store.revision()))
+
+    @Test fun `a DIRECT runner is reachable only on its own port and never through the central hub`() {
+        val w=world();enable(w);await("central hub ready",tick=w.h::pump){w.h.manager.isReady(w.relay.id)}
+        // Second game runner on another "machine": its own hub binds ::1 so it does not clash with the central hub on 127.0.0.1.
+        val echo=Echo().track();val inst="inst-direct";val directHost="direct.example.com"
+        val direct=RunnerNode(id(),Files.createTempDirectory("direct"),mapOf(inst to echo.server.localPort),bind="::1")
+        w.h.devices[direct.id]=device(direct.id,inst);w.h.instances.add(Triple(inst,direct.id,listOf(directHost)))
+        direct.consent.set(true,"test");direct.start(w.h);closeables.add(AutoCloseable {direct.role.close()})
+        await("direct consent",tick=w.h::pump){w.h.manager.consent(direct.id)?.allowed==true}
+        val c=w.h.store.config()
+        w.h.manager.save(DirectRelaySave(c.copy(relayHosts=c.relayHosts+(direct.id to RelayHostSpec(agentHost="::1",publicHost="direct.example.net"))),w.h.store.revision()))
+        w.h.manager.setRunnerMode(direct.id,RelayMode.DIRECT)
+        await("direct runner's own hub ready",tick=w.h::pump){w.h.manager.isReady(direct.id)}
+        fun join(address:String,hostname:String):Socket {val s=Socket();s.connect(InetSocketAddress(address,w.h.gamePort),3000);s.soTimeout=3000;val h=handshake(hostname);s.getOutputStream().write(h);s.getOutputStream().flush();return s}
+        fun echoes(s:Socket,text:String)=runCatching {s.getInputStream().readNBytes(handshake(directHost).size);roundTrip(s,text)}.getOrDefault(false)
+        join("::1",directHost).use {assertTrue(echoes(it,"via-own-port"),"DIRECT server answers on its runner's own port")}
+        join("127.0.0.1",directHost).use {assertTrue(runCatching {it.getInputStream().read()<0}.getOrDefault(true),"central hub must refuse the DIRECT runner's server")}
+        // The original HUB runner's server still works through the central hub, and not through the DIRECT runner's hub.
+        player(w.h.gamePort).use {assertTrue(roundTrip(it,"via-hub"))}
+        join("::1",host).use {assertTrue(runCatching {it.getInputStream().read()<0}.getOrDefault(true),"DIRECT runner's hub must not serve other runners")}
+        assertTrue(echo.seen.any {"via-own-port" in it})
+    }
 
     @Test fun `registered devices remain visible before their first report without assuming consent`() {
         val h=Harness(DirectRelayStore(Files.createTempDirectory("relay-empty-registry")),6700);h.build()

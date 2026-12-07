@@ -158,6 +158,8 @@ class GameNetwork(private val manager:ServerManager,private val runners:RunnerRe
     @Volatile private var lastAttempt=0L
     @Volatile var relayMessage="중앙 Mac 중계"
     fun config()=store.config()
+    /** Per-server DNS target (HUB → central relay, DIRECT → that runner); null = [GameNetworkConfig.targetHost]. Set by the relay gateway. */
+    @Volatile var targetFor:(Instance)->String? = {null}
     fun ids()=manager.list().map { (it["config"] as Instance).id }.toSet()
     fun address(id:String):String?=config().takeIf { it.enabled }?.let { GameDomains.hostname(it,id) }
     fun resolve(host:String):String?=GameDomains.resolve(config(),ids(),host)
@@ -171,11 +173,17 @@ class GameNetwork(private val manager:ServerManager,private val runners:RunnerRe
         lastAttempt=System.currentTimeMillis()
         try {
             val client=CloudflareDns(store.token() ?: error("Cloudflare 토큰이 없습니다"),config.zoneId)
-            val address=java.net.InetAddress.getAllByName(config.targetHost).firstOrNull { it is java.net.Inet4Address && !it.isAnyLocalAddress && !it.isLoopbackAddress && !it.isSiteLocalAddress && !it.isLinkLocalAddress }?.hostAddress ?: error("중계 컴퓨터의 공개 IPv4 DNS only 호스트를 확인하세요")
-            val snapshot=revision.toString()+ids.sorted().joinToString()+address
+            fun publicIpv4(host:String)=java.net.InetAddress.getAllByName(host).firstOrNull { it is java.net.Inet4Address && !it.isAnyLocalAddress && !it.isLoopbackAddress && !it.isSiteLocalAddress && !it.isLinkLocalAddress }?.hostAddress
+            val instances=manager.list().map {it["config"] as Instance}.filter {it.id in ids}
+            val hostOf=instances.associate {it.id to (targetFor(it)?.ifBlank {null} ?: config.targetHost)}
+            val resolved=hostOf.values.distinct().associateWith {h->runCatching {publicIpv4(h)}.getOrNull()}
+            val failed=hostOf.filterValues {resolved[it]==null}
+            val snapshot=revision.toString()+hostOf.entries.sortedBy {it.key}.joinToString {"${it.key}=${resolved[it.value]}"}
             if(!force && snapshot==lastSnapshot)return
             val names=ids.associateWith { GameDomains.hostname(config,it) }
             names.forEach { (id,name)->
+                // Unresolvable targets keep their current record instead of pointing players at a wrong machine.
+                val address=hostOf[id]?.let {resolved[it]} ?: return@forEach
                 check(store.view().revision==revision) { "설정 변경으로 이전 DNS 작업을 중단했습니다" }
                 client.upsert(name,"A",address,tag=store.ownerTag()+id+":A")
                 check(store.view().revision==revision) { "설정 변경으로 이전 DNS 작업을 중단했습니다" }
@@ -183,7 +191,8 @@ class GameNetwork(private val manager:ServerManager,private val runners:RunnerRe
             }
             check(store.view().revision==revision) { "설정 변경으로 이전 DNS 작업을 중단했습니다" }
             client.prune(names.values.flatMap {listOf(it,"_minecraft._tcp.$it")}.toSet(),store.ownerTag()) {store.view().revision==revision}
-            lastSnapshot=snapshot;dnsMessage="${names.size}개 게임 주소의 DNS·SRV 확인 완료"
+            lastSnapshot=if(failed.isEmpty())snapshot else ""
+            dnsMessage=if(failed.isEmpty())"${names.size}개 게임 주소의 DNS·SRV 확인 완료" else "${names.size-failed.size}개 완료 · 공인 IPv4를 찾지 못한 대상: ${failed.values.distinct().joinToString()} (해당 서버 레코드는 유지)"
         } catch(e:Exception){dnsMessage=e.message ?: "Cloudflare DNS 동기화 실패"}
     }
     fun save(request:GameNetworkSave):GameNetworkView=manager.withIdle {

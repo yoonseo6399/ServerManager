@@ -26,7 +26,20 @@ import kotlin.io.path.*
 data class DirectRelayConfig(val enabled:Boolean=false,val relayRunnerId:String?=null,val candidateRunnerId:String?=null,val securePort:Int=6400,
     val agentHost:String="",val publicHost:String="",val retiring:Map<String,Long> =emptyMap(),val graceSeconds:Long=600,val relayHosts:Map<String,RelayHostSpec> =emptyMap(),
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) val sableUdpEnabled:Boolean=false,
-    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) val voicechat:List<VoiceChatRelayConfig> =emptyList())
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) val voicechat:List<VoiceChatRelayConfig> =emptyList(),
+    /** runnerId → [RelayMode]. Missing = default (HUB when a central relay is set, otherwise MANAGER). */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) val runnerModes:Map<String,String> =emptyMap())
+/** How players reach one runner's servers. Sable UDP and voice chat always follow the game path. */
+object RelayMode {
+    /** Players → manager shared port → WSS → runner. */
+    const val MANAGER="MANAGER"
+    /** Players → central relay hub → encrypted tunnel → runner. */
+    const val HUB="HUB"
+    /** Players → this runner's own public port (it hosts a hub for its own servers only). */
+    const val DIRECT="DIRECT"
+    val all=setOf(MANAGER,HUB,DIRECT)
+}
+data class RunnerModeView(val runnerId:String,val name:String,val mode:String,val configured:String?,val connected:Boolean,val consentAllowed:Boolean,val publicHost:String,val dnsTarget:String?,val servers:Int,val problems:List<String>)
 data class RelayHostSpec(val agentHost:String="",val publicHost:String="")
 private data class DirectRelayDisk(val config:DirectRelayConfig=DirectRelayConfig(),val revision:Long=0,val epochs:Map<String,Long> =emptyMap())
 data class DirectRelaySave(val config:DirectRelayConfig,val revision:Long)
@@ -36,9 +49,10 @@ class DirectRelayStore(private val directory:Path) {
     private val file=directory.resolve("settings.json")
     private val udpFile=directory.resolve("sable-udp.json")
     private val voiceFile=directory.resolve("voicechat.json")
+    private val modesFile=directory.resolve("runner-modes.json")
     private var disk:DirectRelayDisk
     init {
-        require(!Files.isSymbolicLink(directory) && !Files.isSymbolicLink(file) && !Files.isSymbolicLink(udpFile) && !Files.isSymbolicLink(voiceFile))
+        require(!Files.isSymbolicLink(directory) && !Files.isSymbolicLink(file) && !Files.isSymbolicLink(udpFile) && !Files.isSymbolicLink(voiceFile) && !Files.isSymbolicLink(modesFile))
         directory.createDirectories()
         runCatching {Files.setPosixFilePermissions(directory,PosixFilePermissions.fromString("rwx------"))}
         disk=if(file.exists())mapper.readValue(file.readText()) else DirectRelayDisk()
@@ -46,6 +60,9 @@ class DirectRelayStore(private val directory:Path) {
         val voice=runCatching {if(voiceFile.isRegularFile() && voiceFile.fileSize()<65536)mapper.readTree(voiceFile.readText()) else null}.getOrNull()
         if(voice?.path("revision")?.asLong(-1)==disk.revision)disk=disk.copy(config=disk.config.copy(voicechat=mapper.convertValue(voice.path("routes"),object:com.fasterxml.jackson.core.type.TypeReference<List<VoiceChatRelayConfig>>(){})))
         if(udp?.path("revision")?.asLong(-1)==disk.revision)disk=disk.copy(config=disk.config.copy(sableUdpEnabled=udp.path("enabled").asBoolean(false)))
+        // Like voice/UDP: revision-bound, so settings saved by an older manager fall back to the old all-HUB behaviour.
+        val modes=runCatching {if(modesFile.isRegularFile() && modesFile.fileSize()<65536)mapper.readTree(modesFile.readText()) else null}.getOrNull()
+        if(modes?.path("revision")?.asLong(-1)==disk.revision)disk=disk.copy(config=disk.config.copy(runnerModes=mapper.convertValue(modes.path("modes"),object:com.fasterxml.jackson.core.type.TypeReference<Map<String,String>>(){}).filterValues {it in RelayMode.all}))
     }
     @Synchronized fun config()=disk.config
     @Synchronized fun revision()=disk.revision
@@ -66,7 +83,7 @@ class DirectRelayStore(private val directory:Path) {
         val tmp=Files.createTempFile(directory,".direct-relay-",".tmp")
         // Keep the old settings schema readable by Beta13 rollback. The optional feature marker is revision-bound;
         // a torn write or settings changed by an older version disables UDP rather than inventing permission.
-        try {atomicText(voiceFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"routes" to next.config.voicechat)));atomicText(udpFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"enabled" to next.config.sableUdpEnabled)));tmp.writeBytes(mapper.writeValueAsBytes(next.copy(config=next.config.copy(sableUdpEnabled=false,voicechat=emptyList()))));Files.move(tmp,file,ATOMIC_MOVE,REPLACE_EXISTING)} finally {tmp.deleteIfExists()}
+        try {atomicText(voiceFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"routes" to next.config.voicechat)));atomicText(udpFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"enabled" to next.config.sableUdpEnabled)));atomicText(modesFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"modes" to next.config.runnerModes)));tmp.writeBytes(mapper.writeValueAsBytes(next.copy(config=next.config.copy(sableUdpEnabled=false,voicechat=emptyList(),runnerModes=emptyMap()))));Files.move(tmp,file,ATOMIC_MOVE,REPLACE_EXISTING)} finally {tmp.deleteIfExists()}
         disk=next
     }
 }
@@ -95,7 +112,7 @@ data class RelayRunnerView(val runnerId:String,val name:String,val role:String,v
     val router:List<RelayRouterRow>,val diagnostics:Map<String,RelayCheck>,val impactIfCut:String,val sableUdpCapable:Boolean=false,val sableUdp:SableRelayStatus?=null,val voicechatCapable:Boolean=false,val voicechat:Map<String,VoiceChatStatus> =emptyMap())
 data class AgentRunnerView(val runnerId:String,val name:String,val relays:List<AgentRelayStatus>)
 data class VoiceChatServerView(val instanceId:String,val name:String,val capable:Boolean,val localStatus:VoiceChatStatus?=null,val runnerId:String?=null)
-data class DirectRelayView(val revision:Long,val config:DirectRelayConfig,val phase:String,val relays:List<RelayRunnerView>,val agents:List<AgentRunnerView>,val message:String,val gamePort:Int,val sableUdpBlockers:List<String> =emptyList(),val voicechatServers:List<VoiceChatServerView> =emptyList())
+data class DirectRelayView(val revision:Long,val config:DirectRelayConfig,val phase:String,val relays:List<RelayRunnerView>,val agents:List<AgentRunnerView>,val message:String,val gamePort:Int,val sableUdpBlockers:List<String> =emptyList(),val modes:List<RunnerModeView> =emptyList(),val voicechatServers:List<VoiceChatServerView> =emptyList())
 
 class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld,private val clock:()->Long={System.currentTimeMillis()}) {
     private val mapper=jacksonObjectMapper()
@@ -134,17 +151,47 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
         if(!c.enabled)return out
         c.relayRunnerId?.let {out[it]="ACTIVE"};c.candidateRunnerId?.let {out.putIfAbsent(it,"CANDIDATE")}
         c.retiring.forEach {(id,until)->if(until>clock())out.putIfAbsent(id,"RETIRING")}
+        world.routes().map {it.second}.distinct().filter {modeOf(it)==RelayMode.DIRECT}.forEach {out.putIfAbsent(it,"SELF")}
         return out
     }
+    private fun centralRelays():Set<String> {
+        val c=config();if(!c.enabled)return emptySet()
+        return (listOfNotNull(c.relayRunnerId,c.candidateRunnerId)+c.retiring.filterValues {it>clock()}.keys).toSet()
+    }
+    /** Effective path for [runner]. The central relay serves its own servers as HUB (DIRECT would be the same machine). */
+    fun modeOf(runner:String):String {
+        val c=config();if(!c.enabled)return RelayMode.MANAGER
+        val set=c.runnerModes[runner]
+        val hub=c.relayRunnerId ?: c.candidateRunnerId
+        return when {
+            set==RelayMode.MANAGER -> RelayMode.MANAGER
+            runner==hub -> RelayMode.HUB
+            set==RelayMode.DIRECT -> RelayMode.DIRECT
+            hub!=null -> RelayMode.HUB
+            else -> RelayMode.MANAGER
+        }
+    }
+    /** Host players must reach for [runner]'s servers; null means the manager's shared address (GameNetwork.targetHost). */
+    fun dnsTargetFor(runner:String):String? = when(modeOf(runner)) {
+        RelayMode.DIRECT -> publicHostFor(runner).ifBlank {null}
+        RelayMode.HUB -> config().relayRunnerId?.let {publicHostFor(it)}?.ifBlank {null}
+        else -> null
+    }
+    @Volatile var onModesChanged:()->Unit={}
     private fun relayUsable(id:String)=world.runner(id)!=null && world.connected(id) && consents[id]?.allowed==true
-    private fun routesFor(relay:String):List<Triple<String,String,List<String>>> =
-        if(cuts.containsKey(relay))emptyList() else world.routes().filter {(instance,runner,_)->world.runner(runner)?.allowedInstanceIds?.contains(instance)==true}
+    /** Central relays carry HUB runners; a DIRECT runner's own hub carries only its own servers; MANAGER runners use neither. */
+    private fun routesFor(relay:String):List<Triple<String,String,List<String>>> {
+        if(cuts.containsKey(relay))return emptyList()
+        val central=relay in centralRelays()
+        return world.routes().filter {(instance,runner,_)->world.runner(runner)?.allowedInstanceIds?.contains(instance)==true &&
+            when(modeOf(runner)) {RelayMode.HUB->central;RelayMode.DIRECT->runner==relay;else->false}}
+    }
     private fun secret(relay:String)=secrets.computeIfAbsent(relay){DirectRelayCrypto.newSecret()}
 
     /** Pushes desired relay/agent state to the runners. Safe to call repeatedly; unchanged payloads are not resent. */
     @Synchronized fun reconcile() {
         val c=config();val active=relays()
-        val routes=world.routes().filter {(instance,runner,_)->world.runner(runner)?.allowedInstanceIds?.contains(instance)==true}
+        val routes=world.routes().filter {(instance,runner,_)->world.runner(runner)?.allowedInstanceIds?.contains(instance)==true && modeOf(runner)!=RelayMode.MANAGER}
         val agentIds=routes.map {it.second}.toSet()
         // Relay hosts
         (active.keys+reports.keys.filter {reports[it]?.hostActive==true}).forEach {relay->
@@ -171,10 +218,18 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
             if(world.send(relay,RunnerMessage("drp-relay-config",detail=mapper.writeValueAsString(host))))sentHost[relay]=signature
         }
         // Game runners dial every live relay target (active + candidate + retiring)
-        agentIds.forEach {agent->
-            val targets=active.keys.filter {relayUsable(it)}.map {AgentRelayTarget(it,agentHostFor(it),c.securePort)}
-            val instances=routes.filter {it.second==agent}.map {it.first}.toSet()
-            val voice=if(agent in voiceCapable && c.enabled)c.voicechat.filter {it.instanceId in instances}.map {v->VoiceChatTarget(v.instanceId,v.localPort,publicHostFor(c.relayRunnerId ?: "")+":"+v.publicPort)} else emptyList()
+        // Runners that left HUB/DIRECT still get one empty config so they stop dialing a relay they no longer use.
+        (agentIds+sentAgent.keys.filter {world.connected(it)}).forEach {agent->
+            val mode=modeOf(agent)
+            val direct=mode==RelayMode.DIRECT
+            val targets=when {
+                agent !in agentIds -> emptyList()
+                direct -> listOf(agent).filter {relayUsable(it)}.map {AgentRelayTarget(it,c.relayHosts[it]?.agentHost?.ifBlank {null} ?: "127.0.0.1",c.securePort)} // its own hub
+                else -> active.keys.filter {it in centralRelays() && relayUsable(it)}.map {AgentRelayTarget(it,agentHostFor(it),c.securePort)}
+            }
+            val instances=if(agent in agentIds)routes.filter {it.second==agent}.map {it.first}.toSet() else emptySet()
+            val voiceHost=if(direct)publicHostFor(agent) else publicHostFor(c.relayRunnerId ?: "")
+            val voice=if(agent in voiceCapable && c.enabled)c.voicechat.filter {it.instanceId in instances}.map {v->VoiceChatTarget(v.instanceId,v.localPort,voiceHost+":"+v.publicPort)} else emptyList()
             val cfg=AgentRelayConfig(targets,instances,c.graceSeconds,c.enabled && c.sableUdpEnabled && agent in udpCapable,voicechat=voice)
             val body=mapper.writeValueAsString(cfg)
             if(sentAgent[agent]==body)return@forEach
@@ -225,13 +280,66 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
                 require((required.map {it.second}+listOfNotNull(c.relayRunnerId,c.candidateRunnerId)).all {it in voiceCapable && world.connected(it)}) {"음성 중계에는 중계·게임 실행기 및 상주 게임호스트 업데이트가 필요합니다"}
                 require(c.publicHost.isNotBlank() || c.relayRunnerId?.let {publicHostFor(it).isNotBlank()}==true) {"음성 클라이언트에 안내할 공개 중계 주소를 입력하세요"}
             }
+            c.runnerModes.forEach {(id,m)->require(m in RelayMode.all && world.runner(id)!=null) {"실행기 중계 방식이 올바르지 않습니다"}}
+            val managerRunners=world.routes().filter {r->modeIn(c,r.second)==RelayMode.MANAGER}.map {it.first}.toSet()
+            require(c.voicechat.none {it.instanceId in managerRunners}) {"관리웹 경유 실행기의 서버는 음성 중계를 쓸 수 없습니다. 실행기를 허브 또는 직접 노출로 바꾸거나 음성 중계를 해제하세요"}
             if(c.sableUdpEnabled) {
-                val required=world.routes().map {it.second}.toSet()+listOfNotNull(c.relayRunnerId,c.candidateRunnerId)
+                val required=world.routes().map {it.second}.filter {modeIn(c,it)!=RelayMode.MANAGER}.toSet()+listOfNotNull(c.relayRunnerId,c.candidateRunnerId)
                 require(required.all {it in udpCapable && world.connected(it)}) {"Sable UDP 직접 중계에는 중계·게임 실행기와 상주 게임호스트를 모두 업데이트하고 연결해야 합니다"}
             }
             require(c.agentHost.isNotBlank() || c.publicHost.isNotBlank()) {"게임 실행기가 연결할 중계 주소를 입력하세요"}
         }
-        store.save(request);cuts.clear();reconcile();return view()
+        store.save(request);cuts.clear();reconcile();onModesChanged();return view()
+    }
+    /** [modeOf] evaluated against a config that is not saved yet. */
+    private fun modeIn(c:DirectRelayConfig,runner:String):String {
+        if(!c.enabled)return RelayMode.MANAGER
+        val set=c.runnerModes[runner];val hub=c.relayRunnerId ?: c.candidateRunnerId
+        return when {set==RelayMode.MANAGER->RelayMode.MANAGER;runner==hub->RelayMode.HUB;set==RelayMode.DIRECT->RelayMode.DIRECT;hub!=null->RelayMode.HUB;else->RelayMode.MANAGER}
+    }
+    /**
+     * Chooses how players reach [runner]'s servers. Takes effect immediately: the old path stops taking new players
+     * (its live tunnel is cut, manager-path connections finish), DNS records move on the next sync.
+     */
+    @Synchronized fun setRunnerMode(runner:String,mode:String,publicHost:String?=null):DirectRelayView {
+        val c=config()
+        require(mode in RelayMode.all) {"중계 방식은 MANAGER, HUB, DIRECT 중 하나입니다"}
+        require(world.runner(runner)!=null) {"등록된 실행기를 선택하세요"}
+        check(c.enabled) {"먼저 직접 중계를 켜고 중앙 허브를 지정하세요. 꺼져 있으면 모든 실행기가 관리웹을 경유합니다"}
+        publicHost?.let {require(it.isEmpty() || (it.length<=253 && it.matches(Regex("[A-Za-z0-9.-]+")))) {"호스트 이름 또는 IPv4 주소만 입력하세요"}}
+        val hosts=if(publicHost!=null)c.relayHosts+(runner to (c.relayHosts[runner] ?: RelayHostSpec()).copy(publicHost=publicHost)) else c.relayHosts
+        val next=c.copy(runnerModes=c.runnerModes+(runner to mode),relayHosts=hosts)
+        val instances=world.routes().filter {it.second==runner}.map {it.first}.toSet()
+        when(modeIn(next,runner)) {
+            RelayMode.MANAGER -> require(c.voicechat.none {it.instanceId in instances}) {"이 실행기 서버의 음성 중계를 먼저 해제하세요. 관리웹 경유는 음성 중계를 지원하지 않습니다"}
+            RelayMode.DIRECT -> {
+                require(consents[runner]?.allowed==true && world.connected(runner)) {"직접 노출하려면 실행기가 온라인이고 실행기 소유자가 로컬에서 TCP 중계(공개 포트) 사용을 허용해야 합니다"}
+                require((next.relayHosts[runner]?.publicHost ?: "").isNotBlank()) {"플레이어가 접속할 이 실행기의 공개 주소(도메인 또는 공인 IP)를 입력하세요"}
+                if(c.sableUdpEnabled)require(runner in udpCapable) {"Sable UDP를 쓰려면 이 실행기의 상주 게임호스트를 업데이트하세요"}
+                if(c.voicechat.any {it.instanceId in instances})require(runner in voiceCapable) {"음성 중계를 쓰려면 이 실행기를 업데이트하세요"}
+                validateVoiceCoLocation(next,runner)
+            }
+        }
+        store.save(DirectRelaySave(next,store.revision()));cuts.remove(runner);reconcile();onModesChanged();return view()
+    }
+    fun modesView():List<RunnerModeView> {
+        val c=config();val routes=world.routes()
+        return (world.registeredRunnerIds()+routes.map {it.second}).distinct().filter {world.runner(it)!=null}.sortedBy {world.runnerName(it)}.map {id->
+            val mode=modeOf(id);val servers=routes.count {it.second==id}
+            val problems=buildList {
+                when(mode) {
+                    RelayMode.DIRECT -> {
+                        if(consents[id]?.allowed!=true)add("실행기 로컬에서 공개 포트(TCP 중계) 사용이 허용되지 않았습니다")
+                        if(!world.connected(id))add("실행기가 연결돼 있지 않습니다")
+                        if(publicHostFor(id).isBlank())add("공개 주소가 없습니다")
+                        reports[id]?.hub?.lastBindError?.let {add(it)}
+                        if(servers>0 && reports[id]?.hub?.gameListening!=true)add("게임 포트를 아직 열지 않았습니다. 공유기에서 게임 포트 ${world.gamePort()}을 이 컴퓨터로 포트포워딩해야 합니다")
+                    }
+                    RelayMode.HUB -> if(c.relayRunnerId==null)add("중앙 허브가 지정되지 않았습니다")
+                }
+            }
+            RunnerModeView(id,world.runnerName(id),mode,c.runnerModes[id],world.connected(id),consents[id]?.allowed==true,publicHostFor(id),dnsTargetFor(id),servers,problems)
+        }
     }
     private fun validateVoiceCoLocation(c:DirectRelayConfig,relay:String) {
         val instances=world.routes().filter {it.second==relay}.map {it.first}.toSet()
@@ -265,7 +373,9 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
     }
     fun sableStatus(instance:String):SableRelayStatus {
         val c=config();if(!c.enabled || !c.sableUdpEnabled)return SableRelayStatus("OFF")
-        val id=c.relayRunnerId ?: return SableRelayStatus("WAITING",message="중계 실행기를 선택하세요")
+        val runner=world.routes().firstOrNull {it.first==instance}?.second
+        if(runner!=null && modeOf(runner)==RelayMode.MANAGER)return SableRelayStatus("OFF",message="관리웹 경유 실행기입니다")
+        val id=(if(runner!=null && modeOf(runner)==RelayMode.DIRECT)runner else c.relayRunnerId) ?: return SableRelayStatus("WAITING",message="중계 실행기를 선택하세요")
         return reports[id]?.hub?.sableInstances?.get(instance) ?: reports[id]?.hub?.sableUdp?.takeIf {it.state=="ERROR"} ?:  SableRelayStatus("WAITING",message="직접 UDP 중계 보고를 기다리고 있습니다. TCP 대체 통신을 사용합니다")
     }
     fun isReady(relay:String):Boolean {
@@ -310,7 +420,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
             val runner=world.routes().firstOrNull {it.first==id}?.second
             VoiceChatServerView(id,world.instanceName(id),runner in voiceCapable && runner?.let {world.connected(it)}==true,runner?.let {reports[it]?.voicechat?.get(id)},runner)
         }
-        return DirectRelayView(store.revision(),c,phase,relayViews,agentViews,message,gamePort,world.routes().map {it.second}.distinct().filter {it !in udpCapable || !world.connected(it)}.map {world.runnerName(it)},voiceServers)
+        return DirectRelayView(store.revision(),c,phase,relayViews,agentViews,message,gamePort,world.routes().map {it.second}.distinct().filter {c.runnerModes[it]!=RelayMode.MANAGER && (it !in udpCapable || !world.connected(it))}.map {world.runnerName(it)},modesView(),voiceServers)
     }
 
     /**
@@ -372,5 +482,7 @@ class DirectRelayApi(private val service:DirectRelayService) {
     @PostMapping("/commit") fun commit(req:HttpServletRequest):DirectRelayView {freshDesktop(req);return service.core.commit()}
     @PostMapping("/cancel") fun cancel(req:HttpServletRequest):DirectRelayView {freshDesktop(req);return service.core.cancelCandidate()}
     @PostMapping("/cut") fun cut(@RequestBody request:Runner,req:HttpServletRequest):Map<String,Any> {freshDesktop(req);return mapOf("impactedStreams" to service.core.cut(request.runnerId))}
+    data class Mode(val runnerId:String,val mode:String,val publicHost:String?=null)
+    @PostMapping("/runner-mode") fun mode(@RequestBody request:Mode,req:HttpServletRequest):DirectRelayView {freshDesktop(req);return service.core.setRunnerMode(request.runnerId,request.mode,request.publicHost)}
     @PostMapping("/external-check") fun check(@RequestBody request:Runner,req:HttpServletRequest):RelayCheck {freshDesktop(req);return service.core.externalCheck(request.runnerId)}
 }

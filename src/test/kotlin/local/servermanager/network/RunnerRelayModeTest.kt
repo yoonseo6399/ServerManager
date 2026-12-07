@@ -1,0 +1,125 @@
+package local.servermanager
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.io.path.*
+import kotlin.test.*
+
+/** Each runner's servers are reachable only through the path chosen for that runner. */
+class RunnerRelayModeTest {
+    private val mapper=jacksonObjectMapper()
+    private val hub=UUID.randomUUID().toString()       // central relay (also runs its own servers)
+    private val mini=UUID.randomUUID().toString()      // e.g. Mac mini → DIRECT
+    private val edward=UUID.randomUUID().toString()    // e.g. Edward → MANAGER
+    private val third=UUID.randomUUID().toString()     // default → HUB
+
+    private inner class World(val dir:java.nio.file.Path=Files.createTempDirectory("modes")):RelayWorld {
+        val sent=CopyOnWriteArrayList<Pair<String,RunnerMessage>>()
+        val online=mutableSetOf(hub,mini,edward,third)
+        val routes=listOf(Triple("s-hub",hub,listOf("hub.example.com")),Triple("s-mini",mini,listOf("mini.example.com")),
+            Triple("s-edward",edward,listOf("edward.example.com")),Triple("s-third",third,listOf("third.example.com")))
+        val store=DirectRelayStore(dir)
+        val manager=DirectRelayManager(store,this)
+        override fun registeredRunnerIds()=setOf(hub,mini,edward,third)
+        override fun runner(id:String)=RunnerDevice(id,id.take(4),"MAC","o","k","n",allowedInstanceIds=routes.filter {it.second==id}.map {it.first}.toSet())
+        override fun connected(id:String)=id in online
+        override fun runnerName(id:String)=when(id){hub->"hub";mini->"mini";edward->"edward";else->"third"}
+        override fun routes()=routes
+        override fun send(runnerId:String,message:RunnerMessage):Boolean {sent.add(runnerId to message);return true}
+        override fun resolveHost(host:String)=listOf("203.0.113.9")
+        override fun gamePort()=6700
+        fun allow(vararg ids:String)=ids.forEach {manager.onConsent(it,RelayConsentState(allowed=true,source="test"))}
+        fun hostPolicy(relay:String)=sent.lastOrNull {it.first==relay && it.second.type=="drp-relay-config"}?.let {mapper.readValue<RelayHostConfig>(it.second.detail!!)}
+        fun agentConfig(agent:String)=sent.lastOrNull {it.first==agent && it.second.type=="drp-agent-config"}?.let {mapper.readValue<AgentRelayConfig>(it.second.detail!!)}
+        fun enable(extra:DirectRelayConfig.()->DirectRelayConfig={this}) {
+            allow(hub);manager.save(DirectRelaySave(DirectRelayConfig(true,hub,agentHost="hub.example.net",publicHost="hub.example.net").extra(),store.revision()))
+        }
+    }
+
+    @Test fun `without per-runner choices every runner keeps the old all-HUB behaviour`() {
+        val w=World();w.enable();w.manager.reconcile()
+        assertEquals(setOf("s-hub","s-mini","s-edward","s-third"),w.hostPolicy(hub)!!.policy.routes.map {it.instanceId}.toSet())
+        listOf(hub,mini,edward,third).forEach {assertEquals(RelayMode.HUB,w.manager.modeOf(it))}
+        assertEquals(listOf(hub),w.agentConfig(edward)!!.relays.map {it.relayId})
+    }
+
+    @Test fun `MANAGER and DIRECT runners are removed from the central hub and get their own path`() {
+        val w=World();w.enable();w.allow(mini)
+        w.manager.setRunnerMode(edward,RelayMode.MANAGER)
+        w.manager.setRunnerMode(mini,RelayMode.DIRECT,publicHost="mini.example.net")
+        w.manager.reconcile()
+        // Central hub: only HUB runners.
+        val central=w.hostPolicy(hub)!!.policy
+        assertEquals(setOf("s-hub","s-third"),central.routes.map {it.instanceId}.toSet())
+        assertEquals(setOf(hub,third),central.agents.keys)
+        // DIRECT runner hosts a hub that carries only its own server and dials itself.
+        val own=w.hostPolicy(mini)!!
+        assertTrue(own.on);assertEquals(listOf("s-mini"),own.policy.routes.map {it.instanceId});assertEquals(setOf(mini),own.policy.agents.keys)
+        assertEquals(listOf(mini to "127.0.0.1"),w.agentConfig(mini)!!.relays.map {it.relayId to it.host})
+        // MANAGER runner: not an agent of any relay; told once to stop dialing.
+        assertTrue(w.agentConfig(edward)!!.relays.isEmpty())
+        assertNull(w.hostPolicy(edward))
+        // HUB runner keeps dialing only the central hub, never another runner's own hub.
+        assertEquals(listOf(hub),w.agentConfig(third)!!.relays.map {it.relayId})
+        // DNS targets follow the chosen path.
+        assertEquals("mini.example.net",w.manager.dnsTargetFor(mini));assertEquals("hub.example.net",w.manager.dnsTargetFor(third));assertNull(w.manager.dnsTargetFor(edward))
+        // Tickets cannot be used to reach a relay the runner is not assigned to.
+        w.sent.clear();w.manager.ticket(edward,hub,"t1");w.manager.ticket(third,mini,"t2");w.manager.ticket(mini,mini,"t3")
+        val replies=w.sent.filter {it.second.type=="drp-ticket"}.associate {it.second.token!! to it.second.state!!}
+        assertEquals(mapOf("t1" to "DENIED","t2" to "DENIED","t3" to "OK"),replies)
+    }
+
+    @Test fun `the central hub serves its own servers through itself`() {
+        val w=World();w.enable()
+        w.manager.setRunnerMode(hub,RelayMode.DIRECT,publicHost="x.example.net")
+        assertEquals(RelayMode.HUB,w.manager.modeOf(hub))
+        w.manager.setRunnerMode(hub,RelayMode.MANAGER)
+        w.manager.reconcile()
+        assertEquals(RelayMode.MANAGER,w.manager.modeOf(hub))
+        assertFalse("s-hub" in w.hostPolicy(hub)!!.policy.routes.map {it.instanceId})
+    }
+
+    @Test fun `DIRECT needs local consent, a public address and capability for the services in use`() {
+        val w=World();w.enable()
+        assertFailsWith<IllegalArgumentException>(message="consent") {w.manager.setRunnerMode(mini,RelayMode.DIRECT,publicHost="mini.example.net")}
+        w.allow(mini)
+        assertFailsWith<IllegalArgumentException>(message="public host") {w.manager.setRunnerMode(mini,RelayMode.DIRECT)}
+        assertFailsWith<IllegalArgumentException> {w.manager.setRunnerMode(mini,RelayMode.DIRECT,publicHost="bad host/")}
+        assertFailsWith<IllegalArgumentException> {w.manager.setRunnerMode(mini,"SOMETHING")}
+        w.manager.setRunnerMode(mini,RelayMode.DIRECT,publicHost="mini.example.net")
+        assertEquals(RelayMode.DIRECT,w.manager.modeOf(mini))
+        assertTrue(w.manager.modesView().first {it.runnerId==mini}.problems.isNotEmpty(),"no hub report yet → port forwarding/listening hint")
+    }
+
+    @Test fun `voice chat follows the game path so MANAGER runners cannot keep a voice route`() {
+        val w=World();w.enable {copy(voicechat=emptyList())}
+        val c=w.store.config()
+        // Save a voice route for edward's server while HUB (voice capability is not reported in this fake, so bypass via store).
+        w.store.save(DirectRelaySave(c.copy(voicechat=listOf(VoiceChatRelayConfig("s-edward",24454,24454))),w.store.revision()))
+        assertFailsWith<IllegalArgumentException> {w.manager.setRunnerMode(edward,RelayMode.MANAGER)}
+        assertFailsWith<IllegalArgumentException> {w.manager.save(DirectRelaySave(w.store.config().copy(runnerModes=mapOf(edward to RelayMode.MANAGER)),w.store.revision()))}
+    }
+
+    @Test fun `modes survive restart but an older manager's save falls back to all-HUB`() {
+        val dir=Files.createTempDirectory("modes-disk")
+        val w=World(dir);w.enable();w.allow(mini);w.manager.setRunnerMode(edward,RelayMode.MANAGER)
+        assertEquals(mapOf(edward to RelayMode.MANAGER),DirectRelayStore(dir).config().runnerModes)
+        // settings.json keeps the old schema (no runnerModes) so a rollback can still read it.
+        assertFalse("runnerModes" in dir.resolve("settings.json").readText())
+        // Simulate an older manager saving settings.json: revision moves on without rewriting runner-modes.json.
+        val disk=mapper.readTree(dir.resolve("settings.json").readText()) as com.fasterxml.jackson.databind.node.ObjectNode
+        disk.put("revision",disk.path("revision").asLong()+1);dir.resolve("settings.json").writeText(mapper.writeValueAsString(disk))
+        assertEquals(emptyMap(),DirectRelayStore(dir).config().runnerModes)
+    }
+
+    @Test fun `turning direct relay off sends every runner back to the manager path`() {
+        val w=World();w.enable();w.allow(mini);w.manager.setRunnerMode(mini,RelayMode.DIRECT,publicHost="mini.example.net")
+        w.manager.save(DirectRelaySave(w.store.config().copy(enabled=false),w.store.revision()))
+        listOf(hub,mini,edward,third).forEach {assertEquals(RelayMode.MANAGER,w.manager.modeOf(it))}
+        assertFailsWith<IllegalStateException> {w.manager.setRunnerMode(mini,RelayMode.HUB)}
+    }
+}
