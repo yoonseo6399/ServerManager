@@ -337,14 +337,23 @@ class DirectRelayManagerTest {
         }
     }
     @Test fun `cut blocks immediately and reports the impact`() {
-        val w=world();enable(w);await("ready",tick=w.h::pump){w.h.manager.isReady(w.relay.id)}
-        val live=player(w.h.gamePort);assertTrue(roundTrip(live,"hi"))
+        val w=world()
+        enable(w)
+        // The hub can accept an agent before that agent has finished installing its tunnel.
+        await("hub and game agent both ready",tick={w.h.pump();w.game.role.report()}) {
+            w.h.manager.isReady(w.relay.id) && w.h.manager.view().agents
+                .singleOrNull {it.runnerId==w.game.id}?.relays
+                ?.any {it.relayId==w.relay.id && it.state=="CONNECTED"}==true
+        }
+        player(w.h.gamePort).use {live->
+            assertTrue(roundTrip(live,"hi"))
+            await("manager sees one live stream",tick={w.h.pump();w.relay.role.report()}) {
+                w.h.manager.view().relays.single {it.runnerId==w.relay.id}.streams==1
+            }
+            assertEquals(1,w.h.manager.cut(w.relay.id))
+            assertTrue(runCatching {live.getOutputStream().write(1);live.getInputStream().read()}.getOrDefault(-1)<0)
+        }
         w.h.pump()
-        val impact=w.h.manager.cut(w.relay.id)
-        assertEquals(1,impact)
-        assertTrue(runCatching {live.getOutputStream().write(1);live.getInputStream().read()}.getOrDefault(-1)<0)
-        val agent=w.game.role
-        await("agent refused",tick=w.h::pump){agent.report();true}
         assertFalse(w.h.manager.isReady(w.relay.id))
     }
 
