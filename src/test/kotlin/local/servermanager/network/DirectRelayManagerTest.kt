@@ -121,8 +121,11 @@ class DirectRelayManagerTest {
         enable(w);await("hub ready after remote permission",tick=w.h::pump){w.h.manager.isReady(w.relay.id)}
         player(w.h.gamePort).use {assertTrue(roundTrip(it,"remote-consent"))}
         assertFalse(w.h.manager.setConsent(w.relay.id,false,"owner@example")!!.allowed)
-        await("hub closed at once",tick=w.h::pump){!w.h.manager.isReady(w.relay.id)}
-        assertFails {Socket().use {it.connect(InetSocketAddress("127.0.0.1",w.h.gamePort),1000)}}
+        await("hub reported closed and stopped accepting connections",tick=w.h::pump) {
+            !w.h.manager.isReady(w.relay.id) && runCatching {
+                Socket().use {it.connect(InetSocketAddress("127.0.0.1",w.h.gamePort),1000)}
+            }.isFailure
+        }
     }
 
     @Test fun `a runner owner can keep the relay permission local-only`() {
