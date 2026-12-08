@@ -32,7 +32,7 @@ class RunnerHostIntegrationTest {
         assertTrue(GameHostMain.spawnDetached(home,javaBin,jar.toString(),false))
         val seed=GameHostClient.connect(home,"seed",retryMillis=10000)
         val process=seed.start(id,listOf(javaBin,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString(),"chatter"),game,System.getenv(),echo.localPort).process
-        val pid=process.pid();folder.resolve("dirty").writeText("$pid|0");seed.close();Thread.sleep(300)
+        val pid=process.pid();seed.close();Thread.sleep(300)
         val secret=DirectRelayCrypto.newSecret();val hub=DirectRelayHub(relayId,secret);hub.listen(0,0,"127.0.0.1");hub.applyPolicy(RelayPolicy(1,mapOf(agentId to 1L),listOf(RelayRoute("play.example.com",agentId,id))))
         val children=CopyOnWriteArrayList<Process>();val messages=CopyOnWriteArrayList<RunnerMessage>();val lines=CopyOnWriteArrayList<String>()
         fun controller():Pair<Process,java.io.PrintWriter> {
@@ -49,6 +49,19 @@ class RunnerHostIntegrationTest {
         try {
             val (first,input)=controller()
             await("host mode SERVICE"){messages.any {it.type=="update-detail" && it.detail?.contains("SERVICE")==true}}
+            val started=ProcessHandle.of(pid).orElseThrow().info().startInstant().orElseThrow().toEpochMilli()
+            assertEquals("$pid|$started",folder.resolve("dirty").readText())
+            val retry=instance.copy(runToken=UUID.randomUUID().toString())
+            val beforeRetry=messages.size
+            input.println(mapper.writeValueAsString(RunnerMessage("start",instanceId=id,detail=mapper.writeValueAsString(retry))))
+            await("duplicate start reported existing process and live state") {
+                val response=messages.drop(beforeRetry)
+                response.any {it.type=="log" && it.instanceId==id && it.state=="warn"} &&
+                    response.any {it.type=="state" && it.instanceId==id && it.pid==pid && it.state in setOf("STARTING","RUNNING")}
+            }
+            assertEquals(retry.runToken,mapper.readValue<Instance>(folder.resolve("instance.json").readText()).runToken)
+            assertFalse(messages.any {it.state=="SYNC_FAILED" || it.type=="file-progress"})
+            assertEquals(1, (game/"launches.txt").readLines().size)
             input.println(mapper.writeValueAsString(RunnerMessage("drp-agent-config",detail=mapper.writeValueAsString(AgentRelayConfig(listOf(AgentRelayTarget(relayId,"127.0.0.1",hub.securePort!!)),setOf(id))))))
             await("agent connected"){hub.status().agents.isNotEmpty()}
             Socket("127.0.0.1",hub.gamePort!!).use {player->

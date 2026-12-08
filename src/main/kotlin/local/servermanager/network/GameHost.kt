@@ -349,7 +349,7 @@ class GameHostService(private val home:Path,private val version:String,private v
 }
 
 /** Process view of a game owned by the resident host, so existing runner code can treat it like a normal Process. */
-class HostedProcess(private val client:GameHostClient,val id:String,private val pid:Long,private val startMillis:Long):Process() {
+class HostedProcess(private val client:GameHostClient,val id:String,private val pid:Long,internal val startMillis:Long):Process() {
     private val exit=CountDownLatch(1)
     private val console=QueueInputStream()
     @Volatile private var code:Int?=null
