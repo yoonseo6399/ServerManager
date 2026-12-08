@@ -597,7 +597,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                         }
                         "relay-opened" -> message.streamId?.takeIf {it<0}?.let {tcpRelay?.ready(it)}
                         "relay-closed" -> message.streamId?.takeIf {it<0}?.let {tcpRelay?.end(it)}
-                        "drp-relay-config","drp-agent-config","drp-ticket" -> {
+                        "drp-relay-config","drp-agent-config","drp-ticket","relay-consent-set" -> {
                             if(message.type=="drp-agent-config")directSable=runCatching {mapper.readTree(message.detail).path("sableUdpEnabled").asBoolean(false)}.getOrDefault(false)
                             hosted?.relayForward(mapper.writeValueAsString(message)) ?: directRelay.onMessage(message)
                         }
