@@ -109,6 +109,30 @@ class RunnerRelayModeTest {
         assertTrue(w.manager.modesView().first {it.runnerId==third}.notes.isEmpty())
     }
 
+    @Test fun `older agents that kept a stale hub address are replaced, without touching connected ones`() {
+        var now=1_000_000L
+        val w=object:World() {}
+        val manager=DirectRelayManager(w.store,w) {now}
+        w.allow(hub);manager.onConsent(hub,RelayConsentState(allowed=true,source="test"))
+        manager.save(DirectRelaySave(DirectRelayConfig(true,hub,agentHost="192.168.45.110",publicHost="1.236.169.2"),w.store.revision()))
+        manager.reconcile()
+        fun configs(agent:String)=w.sent.filter {it.first==agent && it.second.type=="drp-agent-config"}.map {mapper.readValue<AgentRelayConfig>(it.second.detail!!).relays.map {r->r.host}}
+        assertEquals(listOf(listOf("192.168.45.110")),configs(third))
+        // Address changes: withdraw first, then the new address, so a runner that captured the old target recreates its agent.
+        w.sent.clear()
+        manager.save(DirectRelaySave(w.store.config().copy(agentHost="1.236.169.2"),w.store.revision()))
+        assertEquals(listOf(emptyList(),listOf("1.236.169.2")),configs(third))
+        // After a manager restart the old address is unknown; an agent reporting UNREACHABLE is refreshed, at most every 2 minutes.
+        fun report(agent:String,state:String)=manager.onReport(agent,RunnerRelayReport(RelayConsentState(),null,listOf(AgentRelayStatus(hub,state,"SocketTimeoutException",0,null)),false,true))
+        now+=121_000;w.sent.clear();report(third,"UNREACHABLE");report(edward,"CONNECTED");manager.reconcile()
+        assertEquals(listOf(emptyList(),listOf("1.236.169.2")),configs(third))
+        assertTrue(configs(edward).isEmpty(),"a connected agent is never withdrawn")
+        w.sent.clear();now+=60_000;manager.reconcile();assertTrue(configs(third).isEmpty())
+        now+=61_000;manager.reconcile();assertEquals(listOf(emptyList(),listOf("1.236.169.2")),configs(third))
+        // The path table shows why a runner is not connected.
+        assertTrue(manager.modesView().first {it.runnerId==third}.notes.any {"UNREACHABLE" in it && "SocketTimeoutException" in it})
+    }
+
     @Test fun `the central hub serves its own servers through itself`() {
         val w=World();w.enable()
         w.manager.setRunnerMode(hub,RelayMode.DIRECT,publicHost="x.example.net")

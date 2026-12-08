@@ -127,6 +127,9 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
     private val externalChecks=ConcurrentHashMap<String,Pair<Long,RelayCheck>>()
     private val sentHost=ConcurrentHashMap<String,String>()
     private val sentAgent=ConcurrentHashMap<String,String>()
+    /** Last relay host:port sent to each agent, per relay. Runners before beta.42 keep an agent's first target forever. */
+    private val sentTargets=ConcurrentHashMap<String,Map<String,String>>()
+    private val refreshedAt=ConcurrentHashMap<String,Long>()
 
     fun consent(id:String)=consents[id]
     fun onConsent(id:String,state:RelayConsentState){consents[id]=state}
@@ -141,6 +144,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
         }
         return true
     }
+    // sentTargets survives a disconnect: the runner's agents (often in a resident host) keep their targets across manager reconnects.
     fun onDisconnect(id:String){voiceCapable.remove(id);udpCapable.remove(id);reports.remove(id);consents.remove(id);seenAt.remove(id);sentHost.remove(id);sentAgent.remove(id)}
 
     private fun config()=store.config()
@@ -233,8 +237,21 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
             val voice=if(agent in voiceCapable && c.enabled)c.voicechat.filter {it.instanceId in instances}.map {v->VoiceChatTarget(v.instanceId,v.localPort,voiceHost+":"+v.publicPort)} else emptyList()
             val cfg=AgentRelayConfig(targets,instances,c.graceSeconds,c.enabled && c.sableUdpEnabled && agent in udpCapable,voicechat=voice)
             val body=mapper.writeValueAsString(cfg)
-            if(sentAgent[agent]==body)return@forEach
-            if(targets.isNotEmpty() || sentAgent.containsKey(agent))if(world.send(agent,RunnerMessage("drp-agent-config",detail=body)))sentAgent[agent]=body
+            // A relay is withdrawn and re-added so the runner replaces its agent when the address changed, or when the agent
+            // reports it cannot connect (runners before beta.42, often inside a resident host that survives runner restarts,
+            // keep an agent's first address forever). Nothing is connected in either case, so no live game stream is cut.
+            val previous=sentTargets[agent].orEmpty()
+            val moved=targets.filter {t->previous[t.relayId]?.let {it!="${t.host}:${t.port}"}==true}.map {it.relayId}
+            val stuck=if(clock()-(refreshedAt[agent] ?: 0L)<120_000)emptyList() else
+                targets.filter {t->reports[agent]?.agents?.any {it.relayId==t.relayId && it.state in setOf("UNREACHABLE","CONNECTING")}==true}.map {it.relayId}
+            val refresh=(moved+stuck).toSet()
+            if(refresh.isEmpty() && sentAgent[agent]==body)return@forEach
+            if(refresh.isNotEmpty()) {
+                val withdraw=mapper.writeValueAsString(cfg.copy(relays=targets.filter {it.relayId !in refresh}))
+                if(!world.send(agent,RunnerMessage("drp-agent-config",detail=withdraw)))return@forEach
+                refreshedAt[agent]=clock()
+            }
+            if(targets.isNotEmpty() || sentAgent.containsKey(agent))if(world.send(agent,RunnerMessage("drp-agent-config",detail=body))){sentAgent[agent]=body;sentTargets[agent]=targets.associate {it.relayId to "${it.host}:${it.port}"}}
         }
     }
 
@@ -344,6 +361,9 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
             val shown=if(hub && mode==RelayMode.HUB)RelayMode.DIRECT else mode
             val notes=buildList {
                 if(hub && mode!=RelayMode.MANAGER)add("이 실행기가 중앙 허브이므로 자기 서버는 이 컴퓨터의 공개 포트로 직접 받습니다")
+                if(mode!=RelayMode.MANAGER && !hub) reports[id]?.agents?.forEach {a->
+                    if(a.state!="CONNECTED")add("허브 연결 상태: ${a.state}${a.reason?.let {" · $it"} ?: ""}")
+                }
                 if(mode==RelayMode.HUB && !hub) {
                     val target=c.relayRunnerId?.let {agentHostFor(it)}.orEmpty()
                     if(Regex("^(10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|127\\.)").containsMatchIn(target))

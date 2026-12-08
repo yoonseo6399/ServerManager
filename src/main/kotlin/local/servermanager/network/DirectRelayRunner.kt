@@ -202,7 +202,8 @@ class DirectRelayRunnerRole(home:Path,private val send:(RunnerMessage)->Boolean,
             if(target.drain){agents.remove(target.relayId)?.drain(config.drainSeconds*1000);return@forEach}
             if(agents.containsKey(target.relayId))return@forEach
             val relayId=target.relayId
-            val agent=DirectRelayAgent({endpointFor(target)},
+            // Read the latest target on every attempt: the manager may change the relay host/port while this agent keeps retrying.
+            val agent=DirectRelayAgent({endpointFor(targets[relayId] ?: target)},
                 {id->if(id in allowedInstances)gamePort(id) else null},{id->id in allowedInstances && ready(id)},backoff,{sableEnabled},{voiceTargets},diagnostics)
             agents[relayId]=agent;agent.start()
         }
