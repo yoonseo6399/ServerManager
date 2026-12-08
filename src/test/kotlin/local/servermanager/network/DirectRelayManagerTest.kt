@@ -29,8 +29,8 @@ class DirectRelayManagerTest {
             Thread.ofVirtual().start {runCatching {val b=ByteArray(65536);val i=s.getInputStream();val o=s.getOutputStream();while(true){val n=i.read(b);if(n<0)break;seen.add(String(b,0,minOf(n,16)));o.write(b,0,n);o.flush()}}}}}}
         override fun close(){server.close()}
     }
-    private inner class RunnerNode(val id:String,val dir:Path,val gamePorts:Map<String,Int> =emptyMap(),val ready:()->Boolean={true},val bind:String="127.0.0.1") {
-        lateinit var role:DirectRelayRunnerRole;val consent=RelayConsentStore(dir){null}
+    private inner class RunnerNode(val id:String,val dir:Path,val gamePorts:Map<String,Int> =emptyMap(),val ready:()->Boolean={true},val bind:String="127.0.0.1",val env:(String)->String?={null}) {
+        lateinit var role:DirectRelayRunnerRole;val consent=RelayConsentStore(dir,env)
         fun start(world:Harness){role=DirectRelayRunnerRole(dir,{m->controlBytes.addAndGet(m.detail.orEmpty().length.toLong()+64);world.toManager(id,m);true},{gamePorts[it]},{ready()},consent,longArrayOf(50,100),bind).also {world.nodes[id]=this};role.onSession()}
     }
     private inner class Harness(val store:DirectRelayStore,val gamePort:Int):RelayWorld {
@@ -108,6 +108,34 @@ class DirectRelayManagerTest {
         w.h.manager.save(DirectRelaySave(w.h.store.config().copy(agentHost="127.0.0.1"),w.h.store.revision()))
         await("agent uses the new address",timeout=20000,tick=w.h::pump){w.h.manager.isReady(w.relay.id)}
         player(w.h.gamePort).use {assertTrue(roundTrip(it,"after-address-change"))}
+    }
+
+    @Test fun `an administrator turns a runner's relay permission on and off from the manager`() {
+        val w=world(consent=false)
+        await("consent reported",tick=w.h::pump){w.h.manager.consent(w.relay.id)!=null}
+        assertFalse(w.h.manager.consent(w.relay.id)!!.allowed)
+        assertFailsWith<IllegalArgumentException> {enable(w)}
+        val on=w.h.manager.setConsent(w.relay.id,true,"owner@example")
+        assertTrue(on!!.allowed);assertEquals("manager:owner@example",on.source)
+        assertTrue(w.relay.consent.read().allowed,"stored in the runner's own consent file")
+        enable(w);await("hub ready after remote permission",tick=w.h::pump){w.h.manager.isReady(w.relay.id)}
+        player(w.h.gamePort).use {assertTrue(roundTrip(it,"remote-consent"))}
+        assertFalse(w.h.manager.setConsent(w.relay.id,false,"owner@example")!!.allowed)
+        await("hub closed at once",tick=w.h::pump){!w.h.manager.isReady(w.relay.id)}
+        assertFails {Socket().use {it.connect(InetSocketAddress("127.0.0.1",w.h.gamePort),1000)}}
+    }
+
+    @Test fun `a runner owner can keep the relay permission local-only`() {
+        val echo=Echo().track();val h=Harness(DirectRelayStore(Files.createTempDirectory("drm-local")),freePort());h.build()
+        val node=RunnerNode(id(),Files.createTempDirectory("local-only"),env={if(it=="RUNNER_RELAY_CONSENT_LOCAL_ONLY")"true" else null})
+        h.devices[node.id]=device(node.id);node.start(h);closeables.add(AutoCloseable {node.role.close()})
+        await("consent reported",tick=h::pump){h.manager.consent(node.id)?.localOnly==true}
+        val e=assertFails {h.manager.setConsent(node.id,true,"owner")}
+        assertTrue("로컬" in e.message.orEmpty(),e.message)
+        assertFalse(node.consent.read().allowed)
+        // Even a message sent directly is refused by the runner itself.
+        assertFailsWith<IllegalStateException> {node.consent.setRemote(true,"owner")}
+        echo.close()
     }
 
     @Test fun `registered devices remain visible before their first report without assuming consent`() {

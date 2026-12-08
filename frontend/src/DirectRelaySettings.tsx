@@ -10,7 +10,7 @@ type Relay={voicechatCapable?:boolean;voicechat?:Record<string,UdpStatus>;sableU
 type Config={voicechat?:VoiceRoute[];sableUdpEnabled?:boolean;enabled:boolean;relayRunnerId:string|null;candidateRunnerId:string|null;securePort:number;agentHost:string;publicHost:string;graceSeconds:number;retiring:Record<string,number>;relayHosts:Record<string,{agentHost:string;publicHost:string}>};
 type View={modes?:RunnerModeView[];voicechatServers?:VoiceServer[];revision:number;phase:string;message:string;gamePort?:number;sableUdpBlockers?:string[];config:Config;relays:Relay[];agents:{runnerId:string;name:string;relays:{relayId:string;state:string;reason:string|null;streams:number}[]}[]};
 const eligible=(r:Relay)=>r.connected&&r.capable&&r.consentAllowed;
-const availability=(r:Relay)=>!r.connected?' · 오프라인':!r.capable?' · 상태 보고 대기 / 업데이트 확인':!r.consentAllowed?' · 로컬 허용 필요':'';
+const availability=(r:Relay)=>!r.connected?' · 오프라인':!r.capable?' · 상태 보고 대기 / 업데이트 확인':!r.consentAllowed?' · 중계 허용 꺼짐':'';
 export function DirectRelaySettings(){
  const draftRevision=useRef<number|null>(null),latestRevision=useRef(-1),dirty=useRef(false),alive=useRef(true);
  const auth=useAuth(),[view,setView]=useState<View|null>(null),[config,setConfig]=useState<Config|null>(null),[runner,setRunner]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
@@ -89,7 +89,7 @@ export function DirectRelaySettings(){
     {config.sableUdpEnabled&&<p role="status">Sable UDP: {r.sableUdp?.state||'보고 대기'} · 확인된 접속 {r.sableUdp?.connections||0}개 · {r.sableUdp?.message||'UDP 왕복은 아직 확인되지 않았습니다'}</p>}
     {Object.entries(r.voicechat||{}).map(([id,status])=><p role="status" key={id}>음성 · {view.voicechatServers?.find(v=>v.instanceId===id)?.name||id}: {status.state} · 왕복 확인 {status.connections}개 · {status.message}</p>)}
     <h4>공유기 포트포워딩 입력값</h4><div className="relay-port-scroll"><table className="relay-port-table"><thead><tr><th>용도</th><th>프로토콜</th><th>외부 포트</th><th>내부 주소</th><th>내부 포트</th></tr></thead><tbody>{r.router.map((row,i)=><tr key={i}><td>{row.label}</td><td>{row.protocol||'TCP'}</td><td>{row.externalPort}</td><td>{row.internalAddress||'상태 보고 대기'}</td><td>{row.internalPort}</td></tr>)}</tbody></table></div>
-    {Object.entries(r.diagnostics).map(([key,d])=><p key={key}>{{consent:'로컬 허용',portConflict:'포트 상태',agentConnection:'실행기 연결',dnsTarget:'DNS 대상',externalReachability:'외부 도달 여부'}[key]||key}: {d.status==='UNVERIFIED'?'미검증':d.status} · {d.detail}</p>)}
+    {Object.entries(r.diagnostics).map(([key,d])=><p key={key}>{{consent:'중계 허용',portConflict:'포트 상태',agentConnection:'실행기 연결',dnsTarget:'DNS 대상',externalReachability:'외부 도달 여부'}[key]||key}: {d.status==='UNVERIFIED'?'미검증':d.status} · {d.detail}</p>)}
     <button disabled={busy||!eligible(r)} onClick={()=>run(async()=>{const result=await api<{status:string;detail:string}>('/admin/direct-relay/external-check','POST',{runnerId:r.runnerId});setNotice('관리 서버 위치에서의 접속 시험: '+(result.status==='REACHABLE_FROM_MANAGER'?'연결 가능':result.status==='NOT_REACHABLE_FROM_MANAGER'?'연결 불가':'미검증')+' · '+result.detail);},false)}>관리 서버 위치에서 TCP 연결 검사</button>
     <button disabled={busy||dirty.current||!r.active} onClick={()=>{if(confirm(r.impactIfCut+'\n즉시 차단할까요?'))run(()=>api('/admin/direct-relay/cut','POST',{runnerId:r.runnerId}));}}>즉시 차단</button>
    </div>)}

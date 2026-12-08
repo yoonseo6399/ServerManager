@@ -17,7 +17,9 @@ import kotlin.io.path.*
 
 /** Local owner's consent to let the management web owner use this computer as a direct TCP relay. Default is OFF. */
 data class RelayConsentState(val allowed:Boolean=false,val source:String="default",val migratedFrom:String?=null,val updatedAt:String="",
-    val environmentLocked:Boolean=false)
+    val environmentLocked:Boolean=false,
+    /** The runner owner set RUNNER_RELAY_CONSENT_LOCAL_ONLY=true: the manager may not change this runner's relay permission. Omitted when false for older managers. */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) val localOnly:Boolean=false)
 
 /**
  * The runner never needs a hand-written file: the installer checkbox and `--runner-relay-consent=allow|revoke|status`
@@ -29,7 +31,9 @@ class RelayConsentStore(private val home:Path,private val env:(String)->String?=
     private val file=home.resolve("direct-relay.json")
     private val legacy=home.resolve("tcp-relay-enabled")
     private fun legacyAllowed()=legacy.isRegularFile() && runCatching {legacy.readText().trim()=="true"}.getOrDefault(false)
-    @Synchronized fun read():RelayConsentState {
+    fun localOnly()=env("RUNNER_RELAY_CONSENT_LOCAL_ONLY")=="true"
+    @Synchronized fun read():RelayConsentState=readStored().let {if(localOnly())it.copy(localOnly=true) else it}
+    private fun readStored():RelayConsentState {
         if(file.exists()) {
             val stored=runCatching {mapper.readValue<RelayConsentState>(file.readText())}.getOrNull() ?: return RelayConsentState(false,"unreadable-denied")
             // Deleting the old marker file was the documented way to revoke; keep honouring it for migrated grants.
@@ -40,6 +44,16 @@ class RelayConsentStore(private val home:Path,private val env:(String)->String?=
         if(legacyAllowed())return write(RelayConsentState(true,"migrated","tcp-relay-enabled",Instant.now().toString()))
         if(env("RUNNER_TCP_RELAY_ENABLED")=="true")return RelayConsentState(true,"environment",null,"",environmentLocked=true)
         return RelayConsentState()
+    }
+    /**
+     * Permission set by a manager administrator. Refused when the runner owner keeps the decision local
+     * (RUNNER_RELAY_CONSENT_LOCAL_ONLY=true) or when the environment forces the relay on.
+     */
+    @Synchronized fun setRemote(allowed:Boolean,actor:String):RelayConsentState {
+        if(localOnly())throw IllegalStateException("LOCAL_ONLY")
+        val current=read()
+        if(current.environmentLocked && !allowed)throw IllegalStateException("ENVIRONMENT_LOCKED")
+        return set(allowed,"manager:"+actor.filter {it.isLetterOrDigit() || it in "._@-"}.take(64))
     }
     @Synchronized fun set(allowed:Boolean,source:String):RelayConsentState {
         val previous=runCatching {read()}.getOrNull()
@@ -135,6 +149,11 @@ class DirectRelayRunnerRole(home:Path,private val send:(RunnerMessage)->Boolean,
         when(message.type) {
             "drp-relay-config" -> runCatching {host(mapper.readValue<RelayHostConfig>(message.detail ?: return true))}.onFailure {lastBindOk=false}
             "drp-agent-config" -> runCatching {agent(mapper.readValue<AgentRelayConfig>(message.detail ?: return true))}
+            "relay-consent-set" -> {
+                val result=runCatching {consent.setRemote(message.state=="ON",message.detail.orEmpty())}
+                send(RunnerMessage("relay-consent-result",token=message.token,state=if(result.isSuccess)"OK" else "REFUSED",detail=result.exceptionOrNull()?.message?.take(40)))
+                result.getOrNull()?.let {state->reportConsent(state);if(!state.allowed && hub!=null){hub?.close();hub=null;hubConfig=null}}
+            }
             "drp-ticket" -> message.token?.let {key->
                 val (relayId,future)=tickets[key] ?: return true
                 if(message.state=="OK")runCatching {mapper.readTree(message.detail)}.onSuccess {n->future.complete(RelayTicket(n.path("body").asText(),Base64.getUrlDecoder().decode(n.path("key").asText())))}.onFailure {future.complete(null)}

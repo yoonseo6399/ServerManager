@@ -39,7 +39,7 @@ object RelayMode {
     const val DIRECT="DIRECT"
     val all=setOf(MANAGER,HUB,DIRECT)
 }
-data class RunnerModeView(val runnerId:String,val name:String,val mode:String,val configured:String?,val connected:Boolean,val consentAllowed:Boolean,val publicHost:String,val dnsTarget:String?,val servers:Int,val problems:List<String>,val isHub:Boolean=false,val notes:List<String> =emptyList())
+data class RunnerModeView(val runnerId:String,val name:String,val mode:String,val configured:String?,val connected:Boolean,val consentAllowed:Boolean,val publicHost:String,val dnsTarget:String?,val servers:Int,val problems:List<String>,val isHub:Boolean=false,val notes:List<String> =emptyList(),val consentSource:String?=null,val consentLocalOnly:Boolean=false)
 data class RelayHostSpec(val agentHost:String="",val publicHost:String="")
 private data class DirectRelayDisk(val config:DirectRelayConfig=DirectRelayConfig(),val revision:Long=0,val epochs:Map<String,Long> =emptyMap())
 data class DirectRelaySave(val config:DirectRelayConfig,val revision:Long)
@@ -130,6 +130,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
     /** Last relay host:port sent to each agent, per relay. Runners before beta.42 keep an agent's first target forever. */
     private val sentTargets=ConcurrentHashMap<String,Map<String,String>>()
     private val refreshedAt=ConcurrentHashMap<String,Long>()
+    private val consentRequests=ConcurrentHashMap<String,Pair<String,java.util.concurrent.CompletableFuture<String?>>>()
 
     fun consent(id:String)=consents[id]
     fun onConsent(id:String,state:RelayConsentState){consents[id]=state}
@@ -140,6 +141,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
             "relay-consent" -> runCatching {onConsent(id,mapper.readValue<RelayConsentState>(message.detail ?: return true));if(message.version in setOf("DRP1_UDP1","DRP1_VOICE1"))udpCapable.add(id) else udpCapable.remove(id);if(message.version=="DRP1_VOICE1")voiceCapable.add(id) else voiceCapable.remove(id)}
             "drp-status" -> runCatching {onReport(id,mapper.readValue<RunnerRelayReport>(message.detail ?: return true));if(message.version in setOf("DRP1_UDP1","DRP1_VOICE1"))udpCapable.add(id) else udpCapable.remove(id);if(message.version=="DRP1_VOICE1")voiceCapable.add(id) else voiceCapable.remove(id)}
             "drp-ticket-request" -> if(message.token!=null && message.detail!=null)ticket(id,message.detail,message.token)
+            "relay-consent-result" -> message.token?.let {consentRequests.remove(it)}?.takeIf {it.first==id}?.second?.complete(if(message.state=="OK")null else (message.detail ?: "REFUSED"))
             else -> return false
         }
         return true
@@ -291,7 +293,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
             require(c.relayRunnerId!=null || c.candidateRunnerId!=null) {"중계 실행기를 선택하세요"}
             c.relayRunnerId?.let {require(world.runner(it)!=null) {"등록된 실행기를 선택하세요"}}
             // Turning a relay on for the first time needs local consent; later changes go through prepare/commit.
-            if(!previous.enabled || previous.relayRunnerId!=c.relayRunnerId)c.relayRunnerId?.let {require(consents[it]?.allowed==true && world.connected(it)) {"실행기 소유자가 로컬에서 TCP 중계 사용을 허용하고 온라인이어야 합니다"}}
+            if(!previous.enabled || previous.relayRunnerId!=c.relayRunnerId)c.relayRunnerId?.let {require(consents[it]?.allowed==true && world.connected(it)) {"중계 실행기가 온라인이고 중계 허용이 켜져 있어야 합니다. 실행기별 접속 경로 표에서 중계 허용을 켜세요"}}
             if(c.voicechat.isNotEmpty()) {
                 val required=world.routes().filter {r->c.voicechat.any {it.instanceId==r.first}}
                 require(required.map {it.first}.toSet().size==c.voicechat.size && required.all {world.runner(it.second)?.allowedInstanceIds?.contains(it.first)==true}) {"직접 중계에 연결된 게임 실행기의 서버를 선택하세요"}
@@ -331,7 +333,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
         when(modeIn(next,runner)) {
             RelayMode.MANAGER -> require(c.voicechat.none {it.instanceId in instances}) {"이 실행기 서버의 음성 중계를 먼저 해제하세요. 관리웹 경유는 음성 중계를 지원하지 않습니다"}
             RelayMode.DIRECT -> {
-                require(consents[runner]?.allowed==true && world.connected(runner)) {"직접 노출하려면 실행기가 온라인이고 실행기 소유자가 로컬에서 TCP 중계(공개 포트) 사용을 허용해야 합니다"}
+                require(consents[runner]?.allowed==true && world.connected(runner)) {"직접 노출하려면 실행기가 온라인이고 이 실행기의 중계(공개 포트) 허용이 켜져 있어야 합니다. 실행기별 접속 경로 표에서 '중계 허용'을 먼저 켜세요"}
                 require((next.relayHosts[runner]?.publicHost ?: "").isNotBlank()) {"플레이어가 접속할 이 실행기의 공개 주소(도메인 또는 공인 IP)를 입력하세요"}
                 if(c.sableUdpEnabled)require(runner in udpCapable) {"Sable UDP를 쓰려면 이 실행기의 상주 게임호스트를 업데이트하세요"}
                 if(c.voicechat.any {it.instanceId in instances})require(runner in voiceCapable) {"음성 중계를 쓰려면 이 실행기를 업데이트하세요"}
@@ -340,6 +342,33 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
         }
         store.save(DirectRelaySave(next,store.revision()));cuts.remove(runner);reconcile();onModesChanged();return view()
     }
+    /**
+     * Turns a runner's relay permission (opening public game/relay ports on that machine) on or off from the manager.
+     * The runner applies it to its own consent file and reports back; its owner can keep this local-only.
+     */
+    fun setConsent(runner:String,allowed:Boolean,actor:String):RelayConsentState? {
+        require(world.runner(runner)!=null) {"등록된 실행기를 선택하세요"}
+        check(world.connected(runner)) {"실행기가 연결돼 있어야 중계 허용을 바꿀 수 있습니다"}
+        check(consents[runner]?.localOnly!=true) {"이 실행기는 소유자가 로컬에서만 중계 허용을 바꾸도록 잠가 두었습니다 (RUNNER_RELAY_CONSENT_LOCAL_ONLY)"}
+        val key=java.util.UUID.randomUUID().toString();val future=java.util.concurrent.CompletableFuture<String?>()
+        consentRequests[key]=runner to future
+        try {
+            check(world.send(runner,RunnerMessage("relay-consent-set",token=key,state=if(allowed)"ON" else "OFF",detail=actor))) {"실행기에 명령을 보내지 못했습니다"}
+            val refused=runCatching {future.get(8,java.util.concurrent.TimeUnit.SECONDS)}.getOrElse {error("실행기가 응답하지 않습니다. 실행기를 0.7.0-beta.43 이상으로 업데이트하세요")}
+            when(refused) {
+                null -> {}
+                "LOCAL_ONLY" -> error("이 실행기는 소유자가 로컬에서만 중계 허용을 바꾸도록 잠가 두었습니다")
+                "ENVIRONMENT_LOCKED" -> error("이 실행기는 환경 변수 RUNNER_TCP_RELAY_ENABLED로 중계가 항상 켜져 있어 관리웹에서 끌 수 없습니다")
+                else -> error("실행기가 거부했습니다: $refused")
+            }
+        } finally {consentRequests.remove(key)}
+        // The runner also sends relay-consent; wait briefly so the caller's next view shows the new state.
+        val end=clock()+3000
+        while(consents[runner]?.allowed!=allowed && clock()<end)Thread.sleep(50)
+        if(!allowed)cuts.remove(runner)
+        reconcile();onModesChanged()
+        return consents[runner]
+    }
     fun modesView():List<RunnerModeView> {
         val c=config();val routes=world.routes()
         return (world.registeredRunnerIds()+routes.map {it.second}).distinct().filter {world.runner(it)!=null}.sortedBy {world.runnerName(it)}.map {id->
@@ -347,7 +376,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
             val problems=buildList {
                 when(mode) {
                     RelayMode.DIRECT -> {
-                        if(consents[id]?.allowed!=true)add("실행기 로컬에서 공개 포트(TCP 중계) 사용이 허용되지 않았습니다")
+                        if(consents[id]?.allowed!=true)add("이 실행기의 중계(공개 포트) 허용이 꺼져 있습니다. 아래 '중계 허용'을 켜세요")
                         if(!world.connected(id))add("실행기가 연결돼 있지 않습니다")
                         if(publicHostFor(id).isBlank())add("공개 주소가 없습니다")
                         reports[id]?.hub?.lastBindError?.let {add(it)}
@@ -370,7 +399,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
                         add("이 실행기는 중앙 허브의 내부 주소 $target:${c.securePort} 로 연결합니다. 허브와 다른 네트워크에 있으면 연결할 수 없으니, 게임 실행기 연결 주소를 허브의 공인 주소로 바꾸고 공유기에서 TCP ${c.securePort}를 허브로 포트포워딩하세요")
                 }
             }
-            RunnerModeView(id,world.runnerName(id),shown,c.runnerModes[id],world.connected(id),consents[id]?.allowed==true,publicHostFor(id),dnsTargetFor(id),servers,problems,hub,notes)
+            RunnerModeView(id,world.runnerName(id),shown,c.runnerModes[id],world.connected(id),consents[id]?.allowed==true,publicHostFor(id),dnsTargetFor(id),servers,problems,hub,notes,consents[id]?.source,consents[id]?.localOnly==true)
         }
     }
     private fun validateVoiceCoLocation(c:DirectRelayConfig,relay:String) {
@@ -384,7 +413,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
         if(c.voicechat.isNotEmpty())require(runner in voiceCapable) {"새 중계 실행기의 음성 중계 업데이트가 필요합니다"}
         if(c.sableUdpEnabled)require(runner in udpCapable) {"새 중계 실행기의 Sable UDP 직접 중계 업데이트가 필요합니다"}
         require(runner!=c.relayRunnerId) {"이미 사용 중인 중계입니다"}
-        require(world.runner(runner)!=null && consents[runner]?.allowed==true && world.connected(runner)) {"대상 실행기가 온라인이고 로컬 허용이 필요합니다"}
+        require(world.runner(runner)!=null && consents[runner]?.allowed==true && world.connected(runner)) {"대상 실행기가 온라인이고 중계 허용이 켜져 있어야 합니다"}
         spec?.let {require(listOf(it.agentHost,it.publicHost).all {h->h.isEmpty() || h.matches(Regex("[A-Za-z0-9.-]{1,253}"))}) {"호스트 이름 또는 IPv4 주소만 입력하세요"}}
         store.save(DirectRelaySave(c.copy(candidateRunnerId=runner,relayHosts=if(spec!=null)c.relayHosts+(runner to spec) else c.relayHosts),store.revision()));reconcile();return view()
     }
@@ -441,7 +470,7 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
                     c.voicechat.map {v->RelayRouterRow("음성 · ${world.instanceName(v.instanceId)}",v.publicPort,internal.firstOrNull(),v.publicPort,"UDP")}+
                     RelayRouterRow("실행기 연결 (게임 실행기 → 중계)",c.securePort,internal.firstOrNull(),c.securePort),
                 mapOf(
-                    "consent" to when {consent==null->diag("UNKNOWN","중계 상태 보고를 기다리고 있습니다. 실행기 버전과 연결을 확인하세요");consent.allowed->diag("OK","로컬 허용: ${consent.source}");else->diag("DENIED","실행기 로컬 설정에서 허용되지 않았습니다")},
+                    "consent" to when {consent==null->diag("UNKNOWN","중계 상태 보고를 기다리고 있습니다. 실행기 버전과 연결을 확인하세요");consent.allowed->diag("OK","중계 허용: ${consent.source}");consent.localOnly->diag("DENIED","실행기 소유자가 로컬 전용으로 잠가 두었고 허용하지 않았습니다");else->diag("DENIED","중계 허용이 꺼져 있습니다. 실행기별 접속 경로 표에서 켤 수 있습니다")},
                     "portConflict" to when {hub==null -> diag("UNKNOWN","중계가 시작되지 않았습니다"); hub.lastBindError!=null -> diag("CONFLICT",hub.lastBindError); hub.gameListening && hub.secureListening -> diag("OK","게임 포트와 연결 포트를 열었습니다"); else -> diag("CLOSED","포트가 닫혀 있습니다")},
                     "agentConnection" to when {role=="NONE" -> diag("UNKNOWN","중계 대상이 아닙니다"); needed.isEmpty() -> diag("NO_ROUTE","승인된 서버 경로가 없습니다"); agentsConnected>=needed.size && isReady(id) -> diag("OK","게임 실행기 ${agentsConnected}대 연결"); else -> diag("WAITING","게임 실행기 연결 대기 ${agentsConnected}/${needed.size}")},
                     "dnsTarget" to when {hosts.isBlank() -> diag("UNSET","중계 공개 주소가 설정되지 않았습니다"); resolved.isEmpty() -> diag("UNRESOLVED","$hosts 를 조회하지 못했습니다"); else -> diag("RESOLVED","$hosts → ${resolved.joinToString()} (이 실행기 소유 주소인지는 검증하지 않습니다)")},
@@ -517,6 +546,10 @@ class DirectRelayApi(private val service:DirectRelayService) {
     @PostMapping("/commit") fun commit(req:HttpServletRequest):DirectRelayView {freshDesktop(req);return service.core.commit()}
     @PostMapping("/cancel") fun cancel(req:HttpServletRequest):DirectRelayView {freshDesktop(req);return service.core.cancelCandidate()}
     @PostMapping("/cut") fun cut(@RequestBody request:Runner,req:HttpServletRequest):Map<String,Any> {freshDesktop(req);return mapOf("impactedStreams" to service.core.cut(request.runnerId))}
+    data class Consent(val runnerId:String,val allowed:Boolean)
+    @PostMapping("/consent") fun consent(@RequestBody request:Consent,req:HttpServletRequest,authentication:org.springframework.security.core.Authentication):DirectRelayView {
+        freshDesktop(req);service.core.setConsent(request.runnerId,request.allowed,authentication.name);return service.core.view()
+    }
     data class Mode(val runnerId:String,val mode:String,val publicHost:String?=null)
     @PostMapping("/runner-mode") fun mode(@RequestBody request:Mode,req:HttpServletRequest):DirectRelayView {freshDesktop(req);return service.core.setRunnerMode(request.runnerId,request.mode,request.publicHost)}
     @PostMapping("/external-check") fun check(@RequestBody request:Runner,req:HttpServletRequest):RelayCheck {freshDesktop(req);return service.core.externalCheck(request.runnerId)}

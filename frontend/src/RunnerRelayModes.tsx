@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {api} from './http';
 
-export type RunnerModeView={runnerId:string;name:string;mode:'MANAGER'|'HUB'|'DIRECT';configured?:string|null;connected:boolean;consentAllowed:boolean;publicHost:string;dnsTarget?:string|null;servers:number;problems:string[];isHub?:boolean;notes?:string[]};
+export type RunnerModeView={runnerId:string;name:string;mode:'MANAGER'|'HUB'|'DIRECT';configured?:string|null;connected:boolean;consentAllowed:boolean;publicHost:string;dnsTarget?:string|null;servers:number;problems:string[];isHub?:boolean;notes?:string[];consentSource?:string|null;consentLocalOnly?:boolean};
 
 const LABEL:Record<string,string>={MANAGER:'관리웹 경유',HUB:'중앙 허브 경유',DIRECT:'직접 노출'};
 const HELP:Record<string,string>={
@@ -23,10 +23,16 @@ export function RunnerRelayModes({modes,hubName,enabled,busy,run}:{modes:RunnerM
  return <div className="relay-modes">
   <h3>실행기별 접속 경로</h3>
   <p className="muted">실행기마다 플레이어가 어느 경로로 들어올지 정합니다. 선택한 경로만 열리며 다른 경로로는 접속되지 않습니다. 중앙 허브: {hubName||'미지정'}.{!enabled&&' 직접 중계가 꺼져 있어 지금은 모든 실행기가 관리웹을 경유합니다.'}</p>
-  <table><thead><tr><th>실행기</th><th>서버</th><th>경로</th><th>공개 주소 (직접 노출)</th><th>DNS 대상</th><th>상태</th></tr></thead><tbody>
+  <table><thead><tr><th>실행기</th><th>서버</th><th>중계 허용</th><th>경로</th><th>공개 주소 (직접 노출)</th><th>DNS 대상</th><th>상태</th></tr></thead><tbody>
    {modes.map(m=><tr key={m.runnerId}>
     <td>{m.name}{m.isHub&&' · 중앙 허브'}{!m.connected&&' · 오프라인'}</td>
     <td>{m.servers}</td>
+    <td><button aria-label={`${m.name} 중계 허용`} disabled={busy||!m.connected||!!m.consentLocalOnly} onClick={()=>{
+      const next=!m.consentAllowed;
+      const text=next?`${m.name}에서 중계(공개 포트)를 허용할까요?\n이 컴퓨터가 게임 포트와 실행기 연결 포트를 열어 플레이어·다른 실행기의 접속을 받을 수 있게 됩니다.`:`${m.name}의 중계 허용을 끌까요?\n이 실행기가 운영 중인 허브·직접 노출 접속이 즉시 끊깁니다.`;
+      if(confirm(text))run(()=>api('/admin/direct-relay/consent','POST',{runnerId:m.runnerId,allowed:next}));
+     }}>{m.consentAllowed?'켜짐 · 끄기':'꺼짐 · 켜기'}</button>
+     <br/><small className="muted">{m.consentLocalOnly?'실행기 소유자가 로컬 전용으로 잠금':m.consentSource?.startsWith('manager:')?`관리웹에서 설정 (${m.consentSource.slice(8)})`:m.consentSource?`실행기에서 설정 (${m.consentSource})`:'보고 대기'}</small></td>
     <td><select aria-label={`${m.name} 접속 경로`} disabled={busy||!enabled} value={m.mode} onChange={e=>save(m,e.target.value)}>
      {(['MANAGER','HUB','DIRECT'] as const).map(k=><option key={k} value={k}>{LABEL[k]}</option>)}
     </select><br/><small className="muted">{HELP[m.mode]}</small></td>
