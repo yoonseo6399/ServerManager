@@ -242,6 +242,10 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     private val installationProcesses=ConcurrentHashMap<String,Process>()
     private fun serverDir(id:String)=diagnosticRoot(id)?.resolve("server") ?: folders.directory(id)
     private fun dirty(id:String)=instanceRoot(id).resolve("dirty")
+    private fun markDirty(id:String,process:Process) {
+        val started=(process as? HostedProcess)?.startMillis ?: process.info().startInstant().orElse(Instant.now()).toEpochMilli()
+        atomicText(dirty(id),"${process.pid()}|$started")
+    }
     private fun orphanAlive(id:String):Boolean {
         val marker=dirty(id)
         if(!marker.exists() || processes[id]?.isAlive==true)return false
@@ -290,6 +294,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             val config=configs[id] ?: runCatching {mapper.readValue<Instance>(instanceRoot(id).resolve("instance.json").readText())}.getOrNull() ?: return@forEach
             configs[id]=config
             val process=candidate.adopt(id,ConsolePosition.load(instanceRoot(id).resolve("console.seq"))) ?: return@forEach
+            if(!dirty(id).exists())markDirty(id,process)
             processes[id]=process
             // The query port was written to server.properties by the start that launched this process.
             runCatching {Properties().also {p->serverDir(id).resolve("server.properties").inputStream().use(p::load)}.getProperty("query.port")?.toInt()}.getOrNull()?.let {queryPorts[id]=it}
@@ -712,9 +717,12 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     }
     private fun encode(value:String)=URLEncoder.encode(value,Charsets.UTF_8)
     private fun adoptRunToken(id:String,pid:Long,token:String) {
-        require(UUID.fromString(token).toString()==token)
         val process=processes[id] ?: return
         if(!process.isAlive || process.pid()!=pid)return
+        rememberRunToken(id,token)
+    }
+    private fun rememberRunToken(id:String,token:String) {
+        require(UUID.fromString(token).toString()==token)
         configs.computeIfPresent(id){_,cfg->
             if(cfg.runToken==token)cfg else cfg.copy(runToken=token).also {atomicText(instanceRoot(id).resolve("instance.json"),mapper.writeValueAsString(it))}
         }
@@ -818,12 +826,21 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         var spawned=false
         try {
             synchronized(lifecycle){updateCheckpoint();preparing.add(id)}
-            check(workspaces[id]?.busy()!=true){"서버 파일·버전 변경이 진행 중입니다"}
-            check(processes[id]?.isAlive!=true) { "이미 실행 중입니다" }
-            check(!dirty(id).exists()) { "종료 복사본을 준비 중입니다. 잠시 후 다시 시작하세요" }
-            check(!instanceRoot(id).resolve("folder-import.pending").exists() && (id !in uploading || snapshots(id).list().isNotEmpty())) { "최초 폴더 가져오기를 완료하세요" }
             val instance=mapper.readValue<Instance>(rawConfig)
             require(instance.id==id && instance.runnerId==identity.id)
+            val active=processes[id]?.takeIf {it.isAlive}
+            if(active!=null && configs[id]?.diagnosticSession==instance.diagnosticSession) {
+                // The manager may have created a lease before discovering this hosted process.
+                if(!dirty(id).exists())markDirty(id,active)
+                instance.runToken?.let {rememberRunToken(id,it)}
+                send(RunnerMessage("log",id,"warn",version(),"시작 요청을 건너뛰었습니다. Minecraft 서버가 이미 실행 중입니다."))
+                report(id,active)
+                return@synchronized
+            }
+            check(workspaces[id]?.busy()!=true){"서버 파일·버전 변경이 진행 중입니다"}
+            check(active==null) { "다른 서버 세션이 이미 실행 중입니다" }
+            check(!dirty(id).exists()) { "종료 복사본을 준비 중입니다. 잠시 후 다시 시작하세요" }
+            check(!instanceRoot(id).resolve("folder-import.pending").exists() && (id !in uploading || snapshots(id).list().isNotEmpty())) { "최초 폴더 가져오기를 완료하세요" }
             configs[id]=instance
             val root=instanceRoot(id).also { it.createDirectories() }
             root.resolve("instance.json").writeText(mapper.writeValueAsString(instance))
@@ -988,7 +1005,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         val process=hosted?.launch(id,args,serverDir(id),builder.environment().toMap(),instance.port) ?: builder.start()
         onSpawned()
         processes[id]=process
-        dirty(id).writeText("${process.pid()}|${process.info().startInstant().orElse(Instant.now()).toEpochMilli()}")
+        markDirty(id,process)
         send(RunnerMessage("state",id,"STARTING",version(),"원격 Minecraft 서버 시작",pid=process.pid()))
         watch(id,instance,process,crashesBefore,fresh=true)
     }
@@ -1016,14 +1033,17 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 }
             } } } }
             val code=process.waitFor();sable.stopped(id);directRelay.stopped(id);queryPorts.remove(id)
-            // Release the host record only after the exit report is durable below; until then the host refuses a second start.
-            atomicText(instanceRoot(id).resolve("exit.json"),mapper.writeValueAsString(RunnerExitReport(code,CrashReports.changed(serverDir(id),crashesBefore),if(id in stopTimeouts)"STOP_TIMEOUT" else if(id in idleStops)"IDLE" else null)))
-            ready.remove(id)
-            stopMonitors.remove(id)?.close();stopTimeouts.remove(id);idleStops.remove(id)
-            stopping.remove(id)
-            processes.remove(id,process)
-            if(process is HostedProcess)hosted?.released(id,process.pid())
-            send(RunnerMessage("state",id,"SYNCING",version(),"종료 코드 $code · "+if(instance.syncEnabled())"변경 파일 인계 중" else "동기화 OFF · 실행기 파일 보존"))
+            synchronized(operationLocks.computeIfAbsent(id){Any()}) {
+                // Keep the handoff recoverable before releasing the host record.
+                if(!dirty(id).exists())markDirty(id,process)
+                atomicText(instanceRoot(id).resolve("exit.json"),mapper.writeValueAsString(RunnerExitReport(code,CrashReports.changed(serverDir(id),crashesBefore),if(id in stopTimeouts)"STOP_TIMEOUT" else if(id in idleStops)"IDLE" else null)))
+                ready.remove(id)
+                stopMonitors.remove(id)?.close();stopTimeouts.remove(id);idleStops.remove(id)
+                stopping.remove(id)
+                processes.remove(id,process)
+                if(process is HostedProcess)hosted?.released(id,process.pid())
+                send(RunnerMessage("state",id,"SYNCING",version(),"종료 코드 $code · "+if(instance.syncEnabled())"변경 파일 인계 중" else "동기화 OFF · 실행기 파일 보존"))
+            }
             uploadStopped(id)
         }
     }
@@ -1054,7 +1074,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         var reserved=false
         try {
             synchronized(operationLocks.computeIfAbsent(id){Any()}) {
-                if(dirty(id).exists() && processes[id]?.isAlive!=true && !orphanAlive(id)) {
+                if(dirty(id).exists() && processes[id]==null && !orphanAlive(id)) {
                     val exit=instanceRoot(id).resolve("exit.json").takeIf {it.exists()}?.let {mapper.readValue<RunnerExitReport>(it.readText())}
                     send(RunnerMessage("file-progress",id,detail=mapper.writeValueAsString(FolderImportProgress("SCANNING",message="종료 복사본 준비 중 · 준비가 끝나면 바로 다시 시작할 수 있습니다"))))
                     // Report a durable exit before a potentially slow/full stopped copy. Old managers remain compatible.
@@ -1113,8 +1133,9 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     private fun uploadStopped(id:String) {
         if(snapshots(id).list().isNotEmpty() || runCatching {backgroundEnabled(id)}.getOrDefault(false)){uploadSnapshots(id);return}
 
-        if(!dirty(id).exists() || processes[id]?.isAlive==true || orphanAlive(id) || sessionToken==null || !reserveUpload(id))return
+        if(!dirty(id).exists() || processes[id]!=null || orphanAlive(id) || sessionToken==null || !reserveUpload(id))return
         synchronized(operationLocks.computeIfAbsent(id){Any()}) { try {
+            if(!dirty(id).exists() || processes[id]!=null || orphanAlive(id))return
             if(configs[id]?.syncEnabled()==false) {
                 check(!instanceRoot(id).resolve("upload.pending").exists()) {"이전 인계를 먼저 완료하세요"}
                 instanceRoot(id).resolve("exit.json").takeIf {it.exists()}?.let {exit->transferResponse(sendExitReport(id,exit.readText()),"서버 종료 보고 대기")}
