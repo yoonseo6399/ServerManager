@@ -37,6 +37,7 @@ class FileTransferAccessTest {
             mvc.perform(post("/api/instances/server/folder-downloads").with(user(viewer)).session(session()).with(csrf()).contentType("application/json").content(body)).andExpect(status().isOk).andExpect(jsonPath("$.phase").value("READY"))
             mvc.perform(get("/api/instances/server/folder-downloads/token").with(user(viewer)).session(session())).andExpect(status().isOk)
             val streaming=mvc.perform(get("/api/instances/server/folder-downloads/token/download").with(user(viewer)).session(session())).andExpect(request().asyncStarted()).andReturn()
+            streaming.getAsyncResult(5_000)
             mvc.perform(asyncDispatch(streaming)).andExpect(status().isOk).andExpect(content().string("zip fixture"))
             mvc.perform(post("/api/instances/server/folder-downloads").with(user(viewer)).session(session()).contentType("application/json").content(body)).andExpect(status().isForbidden)
             mvc.perform(get("/api/instances/other/folder-downloads/token").with(user(viewer)).session(session())).andExpect(status().isForbidden)
