@@ -15,7 +15,7 @@ import java.security.PublicKey
 import java.time.Duration
 
 data class SupportSshRequest(val publicKey:String,val minutes:Int=30)
-data class SupportSshCommand(val sessionId:String,val publicKey:String,val expiresAt:Long)
+data class SupportSshCommand(val sessionId:String,val publicKey:String,val validForMillis:Long)
 
 /** An ephemeral SSH identity; never installs a system service or changes authorized_keys. */
 class SupportSshServer(publicKey:String,private val expiresAt:Long,home:Path):AutoCloseable {

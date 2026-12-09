@@ -31,6 +31,7 @@ class SupportSshGateway(private val gateway:RunnerGateway,private val devices:Ru
         val listener=ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))
         val port=listener.localPort
         val requestedAt=System.currentTimeMillis()
+        val deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos((expiresAt-requestedAt).coerceIn(0,1800000))
         val ended=AtomicBoolean()
         @Volatile var socket:Socket?=null
         @Volatile var ws:WebSocketSession?=null
@@ -41,7 +42,7 @@ class SupportSshGateway(private val gateway:RunnerGateway,private val devices:Ru
         fun view()=mapOf("stage" to stage,"port" to port,"expiresAt" to expiresAt,"hostPublicKey" to hostPublicKey,"fingerprint" to fingerprint,"runnerHome" to runnerHome,"username" to "support")
         override fun close(){if(ended.compareAndSet(false,true)){stage="CLOSED";runCatching {listener.close()};runCatching {socket?.close()};runCatching {ws?.close()};gateway.send(runner,RunnerMessage("support-ssh-stop",token=id));audit.append("system","runner support SSH closed $runner",200,"internal")}}
     }
-    init {scheduler.scheduleAtFixedRate({sessions.values.filter {!it.ended.get() && (System.currentTimeMillis()>=it.expiresAt || !gateway.connected(it.runner) || devices.active(it.runner)==null || it.stage=="REQUESTED" && System.currentTimeMillis()-it.requestedAt>30000)}.forEach {it.close()}},1,1,TimeUnit.SECONDS)}
+    init {scheduler.scheduleAtFixedRate({sessions.values.filter {!it.ended.get() && (System.nanoTime()>=it.deadline || !gateway.connected(it.runner) || devices.active(it.runner)==null || it.stage=="REQUESTED" && System.currentTimeMillis()-it.requestedAt>30000)}.forEach {it.close()}},1,1,TimeUnit.SECONDS)}
     @Synchronized fun start(runner:String,request:SupportSshRequest):Map<String,Any?> {
         require(request.minutes in 1..30) {"진단 시간은 1~30분입니다"};SupportSshServer.parseKey(request.publicKey)
         val device=devices.active(runner) ?: error("실행기를 찾을 수 없습니다")
@@ -50,7 +51,7 @@ class SupportSshGateway(private val gateway:RunnerGateway,private val devices:Ru
         sessions[runner]?.close()
         check(sessions.values.count {!it.ended.get()}<2) {"동시에 최대 두 실행기에서 SSH 진단을 사용할 수 있습니다"}
         val lease=Lease(runner,UUID.randomUUID().toString(),System.currentTimeMillis()+request.minutes*60000L);sessions[runner]=lease
-        try {check(gateway.send(runner,RunnerMessage("support-ssh-start",detail=mapper.writeValueAsString(SupportSshCommand(lease.id,request.publicKey,lease.expiresAt))))) {"실행기 연결이 끊겼습니다"}}
+        try {check(gateway.send(runner,RunnerMessage("support-ssh-start",detail=mapper.writeValueAsString(SupportSshCommand(lease.id,request.publicKey,request.minutes*60000L))))) {"실행기 연결이 끊겼습니다"}}
         catch(e:Exception){lease.close();throw e}
         return lease.view()
     }
@@ -58,7 +59,7 @@ class SupportSshGateway(private val gateway:RunnerGateway,private val devices:Ru
     fun stop(runner:String){sessions[runner]?.close()}
     fun authorize(id:String,runner:String,token:String?):Boolean {
         val lease=sessions[runner] ?: return false
-        return lease.id==id && !lease.ended.get() && lease.ws==null && System.currentTimeMillis()<lease.expiresAt && gateway.authorized(runner,token)
+        return lease.id==id && !lease.ended.get() && lease.ws==null && System.nanoTime()<lease.deadline && gateway.authorized(runner,token)
     }
     override fun afterConnectionEstablished(session:WebSocketSession) {
         val lease=sessions[session.attributes["runner"]] ?: return session.close()
