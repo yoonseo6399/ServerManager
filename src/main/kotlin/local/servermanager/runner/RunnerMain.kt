@@ -178,6 +178,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         workers.submit {try{task.run()}finally{llmTasks.remove(key,task)}}
     }
     @Volatile private var tcpRelay:TcpRelayPeer?=null
+    private val supportSsh=SupportSshClient(home,identity.managerUrl)
     @Volatile private var sessionToken:String?=null
     /** Direct relay (DRP1) survives manager disconnects; only local consent withdrawal or process exit tears it down. */
     @Volatile private var directSable=false
@@ -370,7 +371,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         }
         sable.disconnect();streamInstances.clear();sableRegistrations.values.forEach {it.complete(false)};sableRegistrations.clear()
         tcpRelay?.close();tcpRelay=null
-        sessionToken=null;connection.set(null)
+        supportSsh.stop();sessionToken=null;connection.set(null)
         gameStreams.values.forEach { runCatching { it.close() } };gameStreams.clear()
     }
     private fun reportUpdate(){send(RunnerMessage("update-status",detail=mapper.writeValueAsString(updater?.status() ?: RunnerUpdateStatus("UNSUPPORTED"))))}
@@ -576,7 +577,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         processes.values.filter {it !is HostedProcess}.forEach { runCatching { it.waitFor() } }
         installationProcesses.values.forEach {runCatching {it.waitFor()}}
         if(!updatePauseRequested)home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { paths -> paths.filter { it.resolve("dirty").exists() || it.resolve("stopped-snapshots").takeIf {p->p.exists()}?.listDirectoryEntries()?.any {p->StoppedSnapshots.valid(p.name)}==true }.forEach { dir -> uploadStopped(dir.fileName.toString()) } } }
-        tcpRelay?.close();directRelay.close();sable.close();editPublisher.close();workers.shutdown()
+        supportSsh.close();tcpRelay?.close();directRelay.close();sable.close();editPublisher.close();workers.shutdown()
     }
     override fun onOpen(webSocket:WebSocket) { directRelay.controlEvent("manager_socket_opened",emptyMap());connection.set(webSocket);webSocket.request(1) }
     override fun onText(webSocket:WebSocket,data:CharSequence,last:Boolean):CompletionStage<*> {
@@ -614,6 +615,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                         "llm-cancel" -> message.token?.let {llmTasks.remove(it)?.cancel(true)}
                         "run-token" -> if(message.instanceId!=null && message.pid!=null && message.token!=null)adoptRunToken(message.instanceId,message.pid,message.token)
                         "workspace" -> if(message.instanceId!=null && message.token!=null && message.detail!=null)workers.submit {workspace(message.instanceId,message.token,message.detail)}
+                        "support-ssh-start" -> if(message.detail!=null)workers.submit {runCatching {supportSsh.start(mapper.readValue<SupportSshCommand>(message.detail),identity.id,sessionToken ?: error("실행기 연결이 없습니다"))}.onFailure {System.err.println("SSH 진단 연결 실패: "+it.javaClass.simpleName)}}
+                        "support-ssh-stop" -> message.token?.let {supportSsh.stop(it)}
                         "install" -> if(message.instanceId!=null && message.token!=null && message.detail!=null)workers.submit {installServer(message.instanceId,message.token,message.detail)}
                         "start" -> if(message.instanceId!=null && message.detail!=null) workers.submit { beginStart(message.instanceId,message.detail) }
                         "import-folder" -> if(message.instanceId!=null && message.detail!=null && message.token!=null)workers.submit {importFolder(message.instanceId,message.detail,message.token)}
