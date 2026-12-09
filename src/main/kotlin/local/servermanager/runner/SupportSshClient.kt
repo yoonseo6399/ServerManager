@@ -22,7 +22,10 @@ class SupportSshClient(private val home:Path,private val managerUrl:String):Auto
         stop()
         check(System.getenv("RUNNER_SUPPORT_SSH_DISABLED")!="true") {"실행기에서 SSH 진단을 차단했습니다"}
         require(java.util.UUID.fromString(command.sessionId).toString()==command.sessionId)
-        val server=SupportSshServer(command.publicKey,command.expiresAt,home)
+        require(command.validForMillis in 1..Duration.ofMinutes(30).toMillis())
+        val localExpiresAt=System.currentTimeMillis()+command.validForMillis
+        val started=System.nanoTime()
+        val server=SupportSshServer(command.publicKey,localExpiresAt,home)
         val connection=Connection(command.sessionId,server);active=connection
         try {
             val base=URI(managerUrl)
@@ -32,7 +35,7 @@ class SupportSshClient(private val home:Path,private val managerUrl:String):Auto
                 .connectTimeout(Duration.ofSeconds(10)).header("X-SM-Runner-Id",runnerId).header("X-SM-Session",token)
                 .buildAsync(uri,connection).get(15,TimeUnit.SECONDS)
             connection.ws!!.sendText(jacksonObjectMapper().writeValueAsString(mapOf("hostPublicKey" to server.hostPublicKey,"fingerprint" to server.fingerprint,"runnerHome" to home.toAbsolutePath().toString())),true).get(10,TimeUnit.SECONDS)
-            connection.expiry=scheduler.schedule({connection.close()},command.expiresAt-System.currentTimeMillis(),TimeUnit.MILLISECONDS)
+            connection.expiry=scheduler.schedule({connection.close()},maxOf(0,command.validForMillis-TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)),TimeUnit.MILLISECONDS)
             connection.heartbeat=scheduler.scheduleAtFixedRate({runCatching {connection.ws?.sendPing(ByteBuffer.wrap(byteArrayOf(1)))?.get(10,TimeUnit.SECONDS)}.onFailure {connection.close()}},20,20,TimeUnit.SECONDS)
         } catch(e:Exception){connection.close();throw e}
     }

@@ -96,7 +96,7 @@ class SupportSshTest {
             val starts=org.mockito.ArgumentCaptor.forClass(RunnerMessage::class.java)
             verify(gateway,atLeastOnce()).send(eq(runner) ?: runner,starts.capture() ?: RunnerMessage("capture"))
             val latest=starts.allValues.last {it.type=="support-ssh-start"}
-            val expiryCommand=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readValue(latest.detail,SupportSshCommand::class.java).copy(expiresAt=System.currentTimeMillis()+4000)
+            val expiryCommand=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readValue(latest.detail,SupportSshCommand::class.java).copy(validForMillis=4000)
             SupportSshClient(temp,"http://localhost:$port").use {remote->
                 remote.start(expiryCommand,runner,"session")
                 val end=System.nanoTime()+Duration.ofSeconds(12).toNanos()
