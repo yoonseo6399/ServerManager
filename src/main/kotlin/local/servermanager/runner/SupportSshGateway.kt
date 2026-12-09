@@ -77,6 +77,7 @@ class SupportSshGateway(private val gateway:RunnerGateway,private val devices:Ru
             val parsed=SupportSshServer.parseKey(key)
             check(org.apache.sshd.common.config.keys.KeyUtils.getFingerPrint(parsed)==fingerprint)
             lease.hostPublicKey=key;lease.fingerprint=fingerprint;lease.runnerHome=data.path("runnerHome").asText().take(4096);lease.stage="READY"
+            audit.append("system","runner support SSH ready ${lease.runner} port=${lease.port} fingerprint=$fingerprint hostPublicKey=$key",200,"internal")
             workers.submit {
                 try {
                     val socket=lease.listener.accept();lease.socket=socket;lease.listener.close();lease.stage="CONNECTED"
