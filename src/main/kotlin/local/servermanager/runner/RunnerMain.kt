@@ -371,7 +371,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         }
         sable.disconnect();streamInstances.clear();sableRegistrations.values.forEach {it.complete(false)};sableRegistrations.clear()
         tcpRelay?.close();tcpRelay=null
-        supportSsh.stop();sessionToken=null;connection.set(null)
+        sessionToken=null;connection.set(null)
         gameStreams.values.forEach { runCatching { it.close() } };gameStreams.clear()
     }
     private fun reportUpdate(){send(RunnerMessage("update-status",detail=mapper.writeValueAsString(updater?.status() ?: RunnerUpdateStatus("UNSUPPORTED"))))}
@@ -615,7 +615,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                         "llm-cancel" -> message.token?.let {llmTasks.remove(it)?.cancel(true)}
                         "run-token" -> if(message.instanceId!=null && message.pid!=null && message.token!=null)adoptRunToken(message.instanceId,message.pid,message.token)
                         "workspace" -> if(message.instanceId!=null && message.token!=null && message.detail!=null)workers.submit {workspace(message.instanceId,message.token,message.detail)}
-                        "support-ssh-start" -> if(message.detail!=null)workers.submit {runCatching {supportSsh.start(mapper.readValue<SupportSshCommand>(message.detail),identity.id,sessionToken ?: error("실행기 연결이 없습니다"))}.onFailure {System.err.println("SSH 진단 연결 실패: "+it.javaClass.simpleName)}}
+                        "support-ssh-start" -> if(message.detail!=null)workers.submit {runCatching {supportSsh.start(mapper.readValue<SupportSshCommand>(message.detail),identity.id){sessionToken}}.onFailure {System.err.println("SSH 진단 연결 실패: "+it.javaClass.simpleName)}}
                         "support-ssh-stop" -> message.token?.let {supportSsh.stop(it)}
                         "install" -> if(message.instanceId!=null && message.token!=null && message.detail!=null)workers.submit {installServer(message.instanceId,message.token,message.detail)}
                         "start" -> if(message.instanceId!=null && message.detail!=null) workers.submit { beginStart(message.instanceId,message.detail) }

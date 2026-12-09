@@ -68,7 +68,7 @@ class SupportSshTest {
         try {
             val port=(context as WebServerApplicationContext).webServer.port
             val gateway=context.getBean(RunnerGateway::class.java);val devices=context.getBean(RunnerRegistry::class.java);val support=context.getBean(SupportSshGateway::class.java)
-            val runner="runner";val device=RunnerDevice(runner,"test","MAC","owner","key","now",version="0.7.0-beta.48")
+            val runner="runner";val device=RunnerDevice(runner,"test","MAC","owner","key","now",version="0.7.0-beta.49")
             `when`(devices.active(runner)).thenReturn(device);`when`(gateway.connected(runner)).thenReturn(true);`when`(gateway.authorized(runner,"session")).thenReturn(true)
             `when`(gateway.send(anyString(),any(RunnerMessage::class.java) ?: RunnerMessage("test"))).thenReturn(true)
             val allowed=KeyPairGenerator.getInstance("Ed25519",org.bouncycastle.jce.provider.BouncyCastleProvider()).generateKeyPair();val status=support.start(runner,SupportSshRequest(PublicKeyEntry.toString(allowed.public),1))
@@ -76,19 +76,24 @@ class SupportSshTest {
             val request=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readValue(captor.value.detail,SupportSshCommand::class.java)
             assertFalse(support.authorize(request.sessionId,runner,"wrong-session"))
             SupportSshClient(temp,"http://localhost:$port").use {remote->
-                assertFails {remote.start(request,runner,"wrong-session")}
-                remote.start(request,runner,"session")
+                assertFails {remote.start(request,runner){"wrong-session"}}
+                remote.start(request,runner){"session"}
                 val deadline=System.nanoTime()+Duration.ofSeconds(10).toNanos()
                 while(support.status(runner)["stage"]!="READY"){check(System.nanoTime()<deadline);Thread.sleep(20)}
                 val fingerprint=support.status(runner)["fingerprint"]
                 SshClient.setUpDefaultClient().use {client->
                     client.setServerKeyVerifier {_,_,actual->KeyUtils.getFingerPrint(actual)==fingerprint};client.start()
-                    client.connect("support","127.0.0.1",status["port"] as Int).verify(Duration.ofSeconds(10)).session.use {session->
-                        session.addPublicKeyIdentity(allowed);session.auth().verify(Duration.ofSeconds(10))
-                        assertEquals("support-ok",exec(session).trim())
-                        support.stop(runner)
-                        assertEquals("CLOSED",support.status(runner)["stage"])
+                    repeat(3) {
+                        val reconnectDeadline=System.nanoTime()+Duration.ofSeconds(12).toNanos()
+                        while(support.status(runner)["stage"]!="READY"){check(System.nanoTime()<reconnectDeadline);Thread.sleep(20)}
+                        assertEquals(fingerprint,support.status(runner)["fingerprint"])
+                        client.connect("support","127.0.0.1",status["port"] as Int).verify(Duration.ofSeconds(10)).session.use {session->
+                            session.addPublicKeyIdentity(allowed);session.auth().verify(Duration.ofSeconds(10))
+                            assertEquals("support-ok",exec(session).trim())
+                        }
                     }
+                    support.stop(runner)
+                    assertEquals("CLOSED",support.status(runner)["stage"])
                 }
                 assertFails {Socket("127.0.0.1",status["port"] as Int).close()}
             }
@@ -98,9 +103,10 @@ class SupportSshTest {
             val latest=starts.allValues.last {it.type=="support-ssh-start"}
             val expiryCommand=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readValue(latest.detail,SupportSshCommand::class.java).copy(validForMillis=4000)
             SupportSshClient(temp,"http://localhost:$port").use {remote->
-                remote.start(expiryCommand,runner,"session")
+                remote.start(expiryCommand,runner){"session"}
                 val end=System.nanoTime()+Duration.ofSeconds(12).toNanos()
-                while(support.status(runner)["stage"]!="CLOSED"){check(System.nanoTime()<end);Thread.sleep(50)}
+                while(support.status(runner)["stage"]!="RECONNECTING"){check(System.nanoTime()<end);Thread.sleep(50)}
+                support.stop(runner)
                 assertFails {Socket("127.0.0.1",expiring["port"] as Int).close()}
             }
             val api=SupportSshApi(support,context.getBean(AuditLog::class.java))
