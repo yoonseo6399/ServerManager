@@ -61,6 +61,11 @@ class RunnerRegistryTest {
             registry.seen(runner.id,"0.4.0-beta.8");assertFails {registry.requestUpdate(viewer.id,runner.id,false)}
             registry.allow(viewer.id,runner.id,"a",false)
             assertFalse(registry.canAssign(admin.id,"a",runner.id))
+            val assigned=Instance("a","server",loaderVersion="21.1.252",port=25565,memoryMb=512,javaPath="java",runnerId=runner.id)
+            `when`(manager.list()).thenReturn(listOf(mapOf("config" to assigned,"state" to "STOPPED")))
+            assertFailsWith<IllegalStateException> {registry.revoke(viewer.id,runner.id)}
+            assertNotNull(registry.active(runner.id))
+            `when`(manager.list()).thenReturn(emptyList())
             registry.revoke(viewer.id,runner.id)
             assertNull(registry.active(runner.id))
         }

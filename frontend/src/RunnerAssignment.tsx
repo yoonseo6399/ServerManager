@@ -9,7 +9,8 @@ export const RunnerAssignment=memo(function RunnerAssignment({instanceId,runnerI
  const [runners,setRunners]=useState<Runner[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  useEffect(()=>{let live=true;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{const result=await api<Runner[]>('/runners');if(live){setRunners(Array.isArray(result)?result:[]);setError('');}}catch(e){if(live)setError('실행기 목록을 불러오지 못했습니다. '+(e as Error).message);}finally{if(live)timer=setTimeout(poll,10000);}};poll();return()=>{live=false;clearTimeout(timer);};},[]);
  const selected=runners.find(r=>r.id===runnerId);
- const supportsSync=!!selected?.version&&/^\d+\.\d+\.\d+$/.test(selected.version)&&selected.version.split('.').map(Number).reduce((a,n)=>a*10000+n,0)>=40005;
+ const version=selected?.version?.match(/^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/);
+ const supportsSync=!!version&&version.slice(1,4).map(Number).reduce((a,n)=>a*10000+n,0)>=40005;
  const choices=runners.filter(r=>r.enabled&&r.allowedInstanceIds.includes(instanceId));
  const visible=runners.filter(r=>r.enabled);
  const assign=async(value:string)=>{setBusy(true);setError('');try{const result=await api<{config?:{port:number}}>(`/instances/${instanceId}/runner`,'PUT',{runnerId:value||null});await onAssigned();setNotice(result?.config?`실행기를 배정했습니다. 내부 게임 포트: ${result.config.port}`:'실행기를 배정했습니다.');}catch(e){setError((e as Error).message);}finally{setBusy(false);}};

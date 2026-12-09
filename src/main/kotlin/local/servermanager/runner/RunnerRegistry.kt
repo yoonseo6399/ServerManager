@@ -154,9 +154,8 @@ class RunnerRegistry(private val manager:ServerManager,private val auth:AuthStor
         val device=devices[id] ?: error("실행기를 찾을 수 없습니다")
         require(device.registeredBy==userId || auth.account(userId)?.owner==true) { "등록자 또는 소유자만 실행기를 폐기할 수 있습니다" }
         check(manager.list().none { row ->
-            val instance=row["config"] as Instance
-            instance.runnerId==id && row["state"] !in setOf("NEW","STOPPED","FAILED","IMPORT_FAILED")
-        }) { "이 실행기에서 서버가 실행 중이거나 상태 확인이 필요합니다" }
+            (row["config"] as Instance).runnerId==id
+        }) { "배정된 서버가 있습니다. 종료와 최신 파일 전송을 완료하고 다른 실행기로 이동한 뒤 폐기하세요" }
         device.enabled=false;heartbeat.remove(id);persist()
     }
     @Synchronized fun removeInstance(id:String) {
