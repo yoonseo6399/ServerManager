@@ -43,7 +43,7 @@ class SupportSshServer(publicKey:String,private val expiresAt:Long,home:Path):Au
         server.setPublickeyAuthenticator {username,key,_->username=="support" && System.currentTimeMillis()<expiresAt && KeyUtils.compareKeys(allowed,key)}
         server.forwardingFilter=RejectAllForwardingFilter.INSTANCE
         CoreModuleProperties.AUTH_TIMEOUT.set(server,Duration.ofSeconds(30))
-        CoreModuleProperties.IDLE_TIMEOUT.set(server,Duration.ofMinutes(5))
+        CoreModuleProperties.IDLE_TIMEOUT.set(server,Duration.ofMinutes(30))
         CoreModuleProperties.MAX_CONCURRENT_SESSIONS.set(server,1)
         // SSH is deliberately an OS-user shell, not a filesystem sandbox. The UI explains this grant.
         val windows=System.getProperty("os.name").startsWith("Windows")

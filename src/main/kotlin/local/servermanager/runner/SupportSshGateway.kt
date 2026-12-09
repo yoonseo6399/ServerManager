@@ -26,28 +26,41 @@ class SupportSshGateway(private val gateway:RunnerGateway,private val devices:Ru
     private val mapper=jacksonObjectMapper()
     private val sessions=ConcurrentHashMap<String,Lease>()
     private val scheduler=Executors.newSingleThreadScheduledExecutor {r->Thread(r,"support-ssh-expiry").apply {isDaemon=true}}
-    private val workers=Executors.newFixedThreadPool(2) {r->Thread(r,"support-ssh-bridge").apply {isDaemon=true}}
+    private val workers=Executors.newFixedThreadPool(4) {r->Thread(r,"support-ssh-bridge").apply {isDaemon=true}}
     private inner class Lease(val runner:String,val id:String,val expiresAt:Long):AutoCloseable {
-        val listener=ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))
+        val listener=ServerSocket(0,1,InetAddress.getByName("127.0.0.1")).apply { soTimeout=1000 }
         val port=listener.localPort
         val requestedAt=System.currentTimeMillis()
         val deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos((expiresAt-requestedAt).coerceIn(0,1800000))
         val ended=AtomicBoolean()
+        val acceptLock=Any()
         @Volatile var socket:Socket?=null
         @Volatile var ws:WebSocketSession?=null
+        @Volatile var transportOwner:WebSocketSession?=null
         @Volatile var stage="REQUESTED"
         @Volatile var hostPublicKey:String?=null
         @Volatile var fingerprint:String?=null
         @Volatile var runnerHome:String?=null
         fun view()=mapOf("stage" to stage,"port" to port,"expiresAt" to expiresAt,"hostPublicKey" to hostPublicKey,"fingerprint" to fingerprint,"runnerHome" to runnerHome,"username" to "support")
-        override fun close(){if(ended.compareAndSet(false,true)){stage="CLOSED";runCatching {listener.close()};runCatching {socket?.close()};runCatching {ws?.close()};gateway.send(runner,RunnerMessage("support-ssh-stop",token=id));audit.append("system","runner support SSH closed $runner",200,"internal")}}
+        override fun close(){
+            if(!ended.compareAndSet(false,true))return
+            val transport=synchronized(this) {
+                stage="CLOSED"
+                runCatching {listener.close()}
+                runCatching {socket?.close()}
+                ws
+            }
+            runCatching {transport?.close()}
+            gateway.send(runner,RunnerMessage("support-ssh-stop",token=id))
+            audit.append("system","runner support SSH closed $runner",200,"internal")
+        }
     }
-    init {scheduler.scheduleAtFixedRate({sessions.values.filter {!it.ended.get() && (System.nanoTime()>=it.deadline || !gateway.connected(it.runner) || devices.active(it.runner)==null || it.stage=="REQUESTED" && System.currentTimeMillis()-it.requestedAt>30000)}.forEach {it.close()}},1,1,TimeUnit.SECONDS)}
+    init {scheduler.scheduleAtFixedRate({sessions.values.filter {!it.ended.get() && (System.nanoTime()>=it.deadline || devices.active(it.runner)==null || it.stage=="REQUESTED" && System.currentTimeMillis()-it.requestedAt>30000)}.forEach {it.close()}},1,1,TimeUnit.SECONDS)}
     @Synchronized fun start(runner:String,request:SupportSshRequest):Map<String,Any?> {
         require(request.minutes in 1..30) {"진단 시간은 1~30분입니다"};SupportSshServer.parseKey(request.publicKey)
         val device=devices.active(runner) ?: error("실행기를 찾을 수 없습니다")
         check(gateway.connected(runner)) {"실행기를 연결하세요"}
-        check(SignedUpdates.compare(device.version,"0.7.0-beta.48")>=0) {"실행기를 0.7.0-beta.48 이상으로 업데이트하세요"}
+        check(SignedUpdates.compare(device.version,"0.7.0-beta.49")>=0) {"실행기를 0.7.0-beta.49 이상으로 업데이트하세요"}
         sessions[runner]?.close()
         check(sessions.values.count {!it.ended.get()}<2) {"동시에 최대 두 실행기에서 SSH 진단을 사용할 수 있습니다"}
         val lease=Lease(runner,UUID.randomUUID().toString(),System.currentTimeMillis()+request.minutes*60000L);sessions[runner]=lease
@@ -66,38 +79,93 @@ class SupportSshGateway(private val gateway:RunnerGateway,private val devices:Ru
         synchronized(lease) {
             if(lease.id!=session.attributes["support"] || lease.ended.get() || lease.ws!=null){session.close();return}
             session.binaryMessageSizeLimit=32768;session.textMessageSizeLimit=16384
+            lease.transportOwner=session
             lease.ws=ConcurrentWebSocketSessionDecorator(session,10000,256*1024)
         }
     }
-    private fun lease(session:WebSocketSession)=sessions[session.attributes["runner"]]?.takeIf {it.id==session.attributes["support"] && !it.ended.get()}
+    private fun lease(session:WebSocketSession)=sessions[session.attributes["runner"]]?.takeIf {
+        it.id==session.attributes["support"] && it.transportOwner===session && !it.ended.get()
+    }
+
+    private fun disconnect(lease:Lease,session:WebSocketSession) {
+        synchronized(lease) {
+            if(lease.transportOwner!==session)return
+            runCatching {lease.socket?.close()}
+            lease.socket=null
+            lease.transportOwner=null
+            lease.ws=null
+            if(!lease.ended.get())lease.stage=if(lease.hostPublicKey==null)"REQUESTED" else "RECONNECTING"
+        }
+        runCatching {session.close()}
+    }
+
     override fun handleTextMessage(session:WebSocketSession,message:TextMessage) {
         val lease=lease(session) ?: return session.close()
         try {
-            check(lease.stage=="REQUESTED" && message.payloadLength<=16384)
-            val data=mapper.readTree(message.payload);val key=data.path("hostPublicKey").asText();val fingerprint=data.path("fingerprint").asText()
-            val parsed=SupportSshServer.parseKey(key)
-            check(org.apache.sshd.common.config.keys.KeyUtils.getFingerPrint(parsed)==fingerprint)
-            lease.hostPublicKey=key;lease.fingerprint=fingerprint;lease.runnerHome=data.path("runnerHome").asText().take(4096);lease.stage="READY"
-            audit.append("system","runner support SSH ready ${lease.runner} port=${lease.port} fingerprint=$fingerprint hostPublicKey=$key",200,"internal")
+            val transport=synchronized(lease) {
+                check(lease.transportOwner===session && lease.stage in setOf("REQUESTED","RECONNECTING") && message.payloadLength<=16384)
+                val data=mapper.readTree(message.payload)
+                val key=data.path("hostPublicKey").asText()
+                val fingerprint=data.path("fingerprint").asText()
+                val parsed=SupportSshServer.parseKey(key)
+                check(org.apache.sshd.common.config.keys.KeyUtils.getFingerPrint(parsed)==fingerprint)
+                check(lease.hostPublicKey==null || lease.hostPublicKey==key)
+                if(lease.hostPublicKey==null) {
+                    audit.append("system","runner support SSH ready ${lease.runner} port=${lease.port} fingerprint=$fingerprint hostPublicKey=$key",200,"internal")
+                }
+                lease.hostPublicKey=key
+                lease.fingerprint=fingerprint
+                lease.runnerHome=data.path("runnerHome").asText().take(4096)
+                lease.stage="READY"
+                checkNotNull(lease.ws)
+            }
             workers.submit {
                 try {
-                    val socket=lease.listener.accept();lease.socket=socket;lease.listener.close();lease.stage="CONNECTED"
-                    lease.ws!!.sendMessage(TextMessage("connect"))
-                    val input=socket.getInputStream();val buffer=ByteArray(32768)
-                    while(!lease.ended.get()){val n=input.read(buffer);if(n<0)break;lease.ws!!.sendMessage(BinaryMessage(buffer.copyOf(n)))}
-                } catch(e:Exception){/* closed, expired, or lost transport */} finally {lease.close()}
+                    while(lease(session)===lease) {
+                        val socket=try {
+                            synchronized(lease.acceptLock) {
+                                if(lease(session)!==lease)return@submit
+                                lease.listener.accept()
+                            }
+                        } catch(_:java.net.SocketTimeoutException){continue}
+                        socket.use {
+                            synchronized(lease) {
+                                if(lease(session)!==lease)return@submit
+                                lease.socket=socket
+                                lease.stage="CONNECTED"
+                            }
+                            transport.sendMessage(TextMessage("connect"))
+                            val input=socket.getInputStream()
+                            val buffer=ByteArray(32768)
+                            while(lease(session)===lease) {
+                                val n=input.read(buffer)
+                                if(n<0)break
+                                transport.sendMessage(BinaryMessage(buffer.copyOf(n)))
+                            }
+                        }
+                        break
+                    }
+                } catch(_:Exception) {
+                    // Transport or SSH stream ended. The runner can reconnect on the same grant.
+                } finally {disconnect(lease,session)}
             }
-        } catch(e:Exception){lease.close()}
+        } catch(_:Exception){disconnect(lease,session)}
     }
+
     override fun handleBinaryMessage(session:WebSocketSession,message:BinaryMessage) {
         val lease=lease(session) ?: return session.close()
-        if(message.payloadLength>32768 || lease.socket==null){lease.close();return}
-        val deadline=scheduler.schedule({lease.close()},10,TimeUnit.SECONDS)
-        try {val bytes=ByteArray(message.payload.remaining());message.payload.get(bytes);lease.socket!!.getOutputStream().write(bytes)}
-        catch(e:Exception){lease.close()}finally {deadline.cancel(false)}
+        val socket=lease.socket
+        if(message.payloadLength>32768 || socket==null){disconnect(lease,session);return}
+        val deadline=scheduler.schedule({disconnect(lease,session)},10,TimeUnit.SECONDS)
+        try {
+            val bytes=ByteArray(message.payload.remaining())
+            message.payload.get(bytes)
+            socket.getOutputStream().write(bytes)
+        } catch(_:Exception){disconnect(lease,session)} finally {deadline.cancel(false)}
     }
-    override fun afterConnectionClosed(session:WebSocketSession,status:CloseStatus){lease(session)?.close()}
-    override fun handleTransportError(session:WebSocketSession,exception:Throwable){lease(session)?.close()}
+
+    override fun afterConnectionClosed(session:WebSocketSession,status:CloseStatus){lease(session)?.let {disconnect(it,session)}}
+    override fun handleTransportError(session:WebSocketSession,exception:Throwable){lease(session)?.let {disconnect(it,session)}}
     @jakarta.annotation.PreDestroy override fun close(){sessions.values.forEach {it.close()};scheduler.shutdownNow();workers.shutdownNow()}
 }
 
