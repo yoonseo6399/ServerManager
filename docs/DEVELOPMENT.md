@@ -830,3 +830,7 @@ Beta34 기반 fix/exit-snapshot-generation 통합(solo). 복사본 준비 전 �
 Spark 설치 native3.0의 크래시 스택 및 x1=-1이 공식issue1143과 일치하며 설치본 Java background engine 지원 확인. 모드/사용자 설정 자동 변경 없음. 전체 suite/타OS실기/장시간운영/공개 자산 재다운로드 해시검사는 생략. 통합 검증 후 workflow_dispatch skip_full_tests=true로 기존 서명키·immutable prerelease 게시, stable latest 및 기존 태그/자산 유지. 완료 결과는 후속 기록.
 
 Beta35 CI45929789811 success. immutable tag556b570, 공개 자산9개 uploaded/베타 prerelease 확인. 서명·Mac/Windows 패키징·격리 bootstrap·보안 검사 성공, full suite skipped. stable latest v0.6.3 및 기존 자산 보존. 운영 상태 복구는 종료 복사본 접수와 백그라운드 전송 재개까지 확인(최종 확인222MiB 수신/대기1), 전체 반영 완료는 미확인. 운영 앱 자동 업데이트·게임 시작·Spark 설정 변경·게시파일 재다운로드 없음.
+
+## 2026-12-09 — 0.7.0-beta.48 임시 SSH 진단
+
+사용자 요청으로 feat/runner-ssh-support를 통합한다. 소유자 패스키 확인 및 지정 공개키/최대30분/1회 연결 SSH를 관리웹 HTTPS의 전용 WebSocket으로 중계한다. 관리 서버와 실행기 양쪽 리스너는 루프백에만 바인딩한다. 실행기 OS 계정 셸 권한을 명시하며 암호 인증·SSH 전달은 제공하지 않는다. 실제 접속/거절/회수/만료 및 UI2개와 런타임보안11개를 기능 브랜치에서 통과했다. 전체·Mac/Windows CI·서명 게시 결과는 dev-notes/feat-runner-ssh-support.md에 기록한다. Playground 상태 복구는 사용자 업데이트 후 별도로 수행한다.
