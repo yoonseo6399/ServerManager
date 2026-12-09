@@ -52,7 +52,7 @@ class SupportSshTest {
         assertFails {SupportSshServer("not a key",System.currentTimeMillis()+60000,temp)}
         assertFails {SupportSshServer(PublicKeyEntry.toString(allowed.public),System.currentTimeMillis()-1,temp)}
     }
-    @Configuration(proxyBeanMethods=false)
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false)
     @EnableAutoConfiguration(exclude=[SecurityAutoConfiguration::class,UserDetailsServiceAutoConfiguration::class])
     @EnableWebSocket
     @Import(SupportSshSocketConfig::class)
