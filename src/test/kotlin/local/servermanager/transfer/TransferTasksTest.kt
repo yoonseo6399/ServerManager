@@ -34,7 +34,9 @@ class TransferTasksTest {
             val calls=AtomicInteger()
             assertEquals(1,completed(tasks,key(),true){calls.incrementAndGet()})
             assertEquals(2,completed(tasks,key(),true){calls.incrementAndGet()})
-            tasks.poll(key()){throw IllegalStateException("fixture")}
+            val releaseFailure=CountDownLatch(1)
+            assertNull(tasks.poll(key()){check(releaseFailure.await(5,TimeUnit.SECONDS));throw IllegalStateException("fixture")})
+            releaseFailure.countDown()
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
             while(tasks.busy("one")&&System.nanoTime()<deadline)Thread.sleep(5)
             assertFailsWith<IllegalStateException>{tasks.poll(key()){error("cached failure")}}

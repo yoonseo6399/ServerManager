@@ -59,7 +59,7 @@ class SupportSshTest {
     class App {
         @Bean fun gateway()=mock(RunnerGateway::class.java)
         @Bean fun devices()=mock(RunnerRegistry::class.java)
-        @Bean fun audit()=AuditLog(Files.createTempDirectory("ssh-audit").resolve("audit.jsonl"))
+        @Bean fun audit()=mock(AuditLog::class.java)
         @Bean fun support(gateway:RunnerGateway,devices:RunnerRegistry,audit:AuditLog)=SupportSshGateway(gateway,devices,audit)
         @Bean fun securitySettings()=SecuritySettings("http://localhost",0,"127.0.0.1")
     }
