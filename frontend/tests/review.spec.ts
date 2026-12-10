@@ -1,6 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 const row=(id:string)=>({config:{id,name:'서버 '+id,loader:'Vanilla',minecraft:'1.21.1',loaderVersion:'1.21.1',port:25565,memoryMb:2048,javaPath:'java',runnerId:null},state:'STOPPED',pid:null,directory:'/fixture/'+id,eulaAccepted:true,resources:null});
-async function fixture(page:Page){
+async function fixture(page:Page,open=true){
  await page.route('**/api/**',async route=>{const u=new URL(route.request().url()),p=u.pathname;
   let body:unknown={};
   if(p==='/api/auth/session')body={appVersion:'test',user:{id:'owner',name:'소유자',owner:true,permissions:{}},csrf:'test',origin:'http://127.0.0.1:5187',setupRequired:false};
@@ -15,13 +15,35 @@ async function fixture(page:Page){
   else if(p.endsWith('/log-window'))body={lines:[],total:0,from:1,next:null};
   else if(p.endsWith('/log-files')||p.includes('/logs'))body=[];
   else if(p==='/api/runners')body=[];
+  else if(p.endsWith('/update-status'))body={available:false,components:[],log:[],hostMode:null};
+  else if(p.endsWith('/file-uploads'))body=[];
   else if(p.endsWith('/runner-options'))body={runners:[],selected:null};
   await route.fulfill({json:body});
  });
- await page.goto('/');await expect(page.getByRole('heading',{name:/서버 A/})).toBeVisible();
+ if(open){await page.goto('/');await expect(page.getByRole('heading',{name:/서버 A/})).toBeVisible();}
 }
 async function files(page:Page){await fixture(page);await page.getByRole('button',{name:'파일 관리자',exact:true}).click();await expect(page.getByRole('button',{name:'config.txt',exact:true})).toBeVisible();}
 async function edit(page:Page){await files(page);await page.getByRole('button',{name:'config.txt',exact:true}).click();await page.getByRole('textbox',{name:'파일 내용'}).fill('draft');}
+
+test('runner settings hides revoked registrations and keeps offline runners visible',async({page})=>{
+ await fixture(page,false);
+ const runner={platform:'WINDOWS',registeredBy:'owner',version:'0.7.0-beta.49',online:false,allowedInstanceIds:[],lastSeen:null};
+ const current={...runner,id:'current',name:'현재 실행기',enabled:true};
+ await page.route('**/api/runners',route=>route.fulfill({json:[current,{...runner,id:'old',name:'폐기된 실행기',enabled:false}]}));
+ await page.route('**/api/runners/current',route=>{
+  expect(route.request().method()).toBe('DELETE');
+  current.enabled=false;
+  return route.fulfill({status:204,body:''});
+ });
+ await page.goto('/#runners');
+ const settings=page.getByRole('region',{name:'서버 실행기'});
+ await expect(settings.getByText('현재 실행기 · WINDOWS · 오프라인')).toBeVisible();
+ await expect(settings.getByText('폐기된 실행기',{exact:false})).toHaveCount(0);
+ page.once('dialog',dialog=>dialog.accept());
+ await settings.getByRole('button',{name:'기기 등록 폐기'}).click();
+ await expect(settings.getByText('아직 등록된 실행기가 없습니다.',{exact:false})).toBeVisible();
+ await expect(settings.getByText('현재 실행기',{exact:false})).toHaveCount(0);
+});
 
 test('late server response cannot replace selected server files',async({page})=>{
  let release!:()=>void;const gate=new Promise<void>(r=>release=r);

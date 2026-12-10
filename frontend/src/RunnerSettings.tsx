@@ -17,6 +17,7 @@ export const RunnerSettings=memo(function RunnerSettings({instances}:{instances:
  const validVersion=/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version);
  const download=(platform:string,ui=false)=>validVersion?`${release}/download/v${version}/ServerManager-Runner-${ui?'UI-':''}${version}-${platform}.zip`:release;
  const [rows,setRows]=useState<Runner[]>([]),[name,setName]=useState(''),[code,setCode]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const registeredRunners=rows.filter(row=>row.enabled);
  const load=async()=>{const list=await api<Runner[]>('/runners');setRows(Array.isArray(list)?list:[]);};
  useEffect(()=>{let live=true;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{if(!document.hidden){const list=await api<Runner[]>('/runners');if(live)setRows(Array.isArray(list)?list:[]);}}catch(e){if(live)setError('실행기 목록을 불러오지 못했습니다. '+(e as Error).message);}finally{if(live)timer=setTimeout(poll,2000);}};poll();return()=>{live=false;clearTimeout(timer);};},[]);
  async function run(action:()=>Promise<void>,message:string){setBusy(true);setError('');setNotice('');try{try{await action();}catch(e){if(!(e instanceof ApiError)||e.status!==428)throw e;await auth.login(true);await action();}await load();setNotice(message);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
@@ -30,8 +31,8 @@ export const RunnerSettings=memo(function RunnerSettings({instances}:{instances:
  {code&&<label className="security-label">한 번만 표시되는 등록 코드<input readOnly value={code} onFocus={e=>e.target.select()}/></label>}
  <h3>3. 등록된 실행기에 서버 허용</h3><p>기기 등록자·전체 관리자·소유자가 서버별 사용을 허용하면 해당 서버의 관리자와 소유자가 서버 화면에서 실행 위치를 선택할 수 있습니다.</p>
  <details><summary>기존 마크 서버 폴더 연결하기</summary><p>웹에서 기존 파일과 같은 종류·Minecraft·로더 버전으로 서버를 생성하세요. 런처 설치는 생략하고 아래 서버 ID를 실행기 설치 창의 ‘기존 마크 서버 폴더’에 입력한 뒤 실제 폴더를 선택하세요. 폴더는 원래 위치에서 실행됩니다. 등록 후 이 서버의 사용을 허용하고 실행 위치를 배정하면 시작할 수 있습니다.</p>{instances.map(({config:i})=><label className="security-label" key={i.id}>{i.name} · 서버 ID<input readOnly value={i.id} onFocus={e=>e.target.select()}/></label>)}<p className="muted">첫 실행은 선택한 폴더를 원본으로 사용합니다. 이후 웹 파일 관리와 실행기 간 동기화가 적용되며 외부에서 폴더를 수정하면 덮어쓰기 대신 재등록을 안내합니다. 기존 서버를 별도 프로그램으로 동시에 실행하지 마세요.</p></details>
- {!rows.length&&<p className="notice">아직 등록된 실행기가 없습니다. 위 단계로 컴퓨터를 등록하면 연결 상태가 여기에 표시됩니다.</p>}
- {rows.map(row=><div className="member" key={row.id}><strong>{row.name} · {row.platform} · {row.online?'온라인':row.enabled?'오프라인':'폐기됨'}</strong><p className="muted">버전 {row.version} · {row.version.includes('-beta.')?'BETA':'STABLE'} 채널 · 마지막 연결 {row.lastSeen?new Date(row.lastSeen).toLocaleString():'없음'}</p>
+ {!registeredRunners.length&&<p className="notice">아직 등록된 실행기가 없습니다. 위 단계로 컴퓨터를 등록하면 연결 상태가 여기에 표시됩니다.</p>}
+ {registeredRunners.map(row=><div className="member" key={row.id}><strong>{row.name} · {row.platform} · {row.online?'온라인':'오프라인'}</strong><p className="muted">버전 {row.version} · {row.version.includes('-beta.')?'BETA':'STABLE'} 채널 · 마지막 연결 {row.lastSeen?new Date(row.lastSeen).toLocaleString():'없음'}</p>
  {auth.session.user?.owner&&row.enabled&&<RunnerSupportSsh id={row.id} online={row.online}/>}
  <RunnerUpdateStatus id={row.id} online={row.online}/><div className="runner-update" aria-label={`${row.name} 업데이트`}>
  <p role="status">업데이트: {row.update?updateLabels[row.update.phase]||'상태 확인 중':supportsUpdate(row.version)?'연결 후 상태 확인':'최초 1회 실행기를 0.4.4 이상으로 업데이트하세요.'}{row.update?.latest&&` · 대상 ${row.update.latest}`}{!row.online&&' · 현재 오프라인'}</p>
