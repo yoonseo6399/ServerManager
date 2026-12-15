@@ -339,6 +339,43 @@ class DirectRelayManagerTest {
             assertTrue(runCatching {live.getOutputStream().write(1);live.getInputStream().read()}.getOrDefault(-1)<0)
         }
     }
+    @Test fun `agent diagnostics follow live loopback link state changes`() {
+        val w=world();enable(w)
+        fun link()=w.h.manager.diagnostics(w.game.id)?.links?.singleOrNull {it.relayId==w.relay.id}
+        val tick={w.h.pump();w.game.role.report();w.relay.role.report()}
+        await("agent link CONNECTED",tick=tick) {link()?.state=="CONNECTED"}
+        await("hub reports listening with one agent",tick=tick) {w.h.manager.diagnostics(w.relay.id)?.hub?.let {it.gameListening && it.secureListening && it.connectedAgents==1}==true}
+        // Same data through the agent API endpoint method, with only the game runner allow-listed.
+        val core=w.h.manager
+        val service=org.mockito.Mockito.mock(DirectRelayService::class.java);org.mockito.Mockito.doReturn(core).`when`(service).core
+        @Suppress("UNCHECKED_CAST") val provider=org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider::class.java) as org.springframework.beans.factory.ObjectProvider<DirectRelayService>
+        org.mockito.Mockito.doReturn(service).`when`(provider).ifAvailable
+        val registry=org.mockito.Mockito.mock(RunnerRegistry::class.java)
+        org.mockito.Mockito.doReturn(listOf(RunnerView(w.game.id,"Edward","MAC","owner","now","0.9",true,emptySet(),true,null))).`when`(registry).views("owner")
+        org.mockito.Mockito.doReturn(w.h.devices[w.game.id]).`when`(registry).active(w.game.id)
+        val api=AgentApi(org.mockito.Mockito.mock(ServerManager::class.java),org.mockito.Mockito.mock(AuthStore::class.java),registry,provider)
+        val principal=AgentPrincipal(AgentCredential("c".repeat(32),"t","h","owner",0,"now","later",setOf(AgentScopes.RUNNERS_READ),emptySet(),setOf(w.game.id)),Account("owner","o","h",owner=true))
+        fun agentLink():Map<*,*> {val req=org.springframework.mock.web.MockHttpServletRequest();req.setAttribute(AgentApi.PRINCIPAL,principal)
+            return ((api.runners(req).single()["relay"] as Map<*,*>)["links"] as List<*>).single() as Map<*,*>}
+        assertEquals("CONNECTED",agentLink()["state"]);assertEquals("other",agentLink()["relay"],"hub outside the allow-list must be masked")
+        // Change 1: the hub process dies. Only the manager and the game agent keep running, so the target stays assigned
+        // and the agent keeps dialing 127.0.0.1:<secure>, which now refuses.
+        w.relay.role.close()
+        val agentOnly={w.h.manager.reconcile();w.game.role.tick()}
+        await("agent link leaves CONNECTED after hub loss",timeout=15000,tick=agentOnly) {link()?.state.let {it!=null && it!="CONNECTED"}}
+        val down=agentLink();println("diagnostics after hub loss: $down")
+        assertTrue(down["state"]!="CONNECTED");assertEquals("other",down["relay"])
+        // Change 2: the hub restarts and the same agent reconnects without a restart.
+        w.relay.start(w.h)
+        await("agent link CONNECTED again",timeout=20000,tick=tick) {link()?.state=="CONNECTED"}
+        println("diagnostics after hub restart: ${agentLink()}")
+        // Change 3: local consent withdrawn on the hub; the manager withdraws the target, so the link disappears and the hub stops listening.
+        w.relay.consent.set(false,"local-revoke")
+        await("link withdrawn and hub closed",timeout=15000,tick=tick) {link()==null && w.h.manager.diagnostics(w.relay.id)?.hub?.gameListening!=true}
+        println("diagnostics after consent withdrawal: game=${w.h.manager.diagnostics(w.game.id)} hub=${w.h.manager.diagnostics(w.relay.id)}")
+        assertFalse(api.runners(org.springframework.mock.web.MockHttpServletRequest().also {it.setAttribute(AgentApi.PRINCIPAL,principal)}).toString().contains(w.relay.id))
+    }
+
     @Test fun `cut blocks immediately and reports the impact`() {
         val w=world()
         enable(w)

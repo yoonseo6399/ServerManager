@@ -77,7 +77,8 @@ class RequestGuard(private val settings:SecuritySettings,private val token:Strin
         if(unsafe && req.getHeader("Sec-Fetch-Site")=="cross-site") { reject(res,403,"다른 사이트에서의 요청은 허용하지 않습니다");return }
         if((req.requestURI.startsWith("/api/auth/") || req.requestURI=="/api/runners/pair") && unsafe && !allowed(client)) { res.setHeader("Retry-After","60");reject(res,429,"시도가 너무 많습니다. 1분 후 다시 시도하세요");return }
         try { chain.doFilter(req,res) } finally {
-            if(unsafe && req.requestURI.startsWith("/api/")) {
+            // The agent chain audits its own requests with the machine identity as actor.
+            if(unsafe && req.requestURI.startsWith("/api/") && !req.requestURI.startsWith("/api/agent/v1/")) {
                 val actor=req.getSession(false)?.getAttribute("sm.user")?.toString() ?: "anonymous"
                 audit.append(actor,req.method+" "+req.requestURI.take(300),res.status,client)
             }
@@ -109,9 +110,7 @@ class SecurityConfig {
     @Bean fun csrfRepository()=HttpSessionCsrfTokenRepository()
     @Bean fun cookies(settings:SecuritySettings)=org.springframework.boot.web.servlet.ServletContextInitializer { context->context.sessionCookieConfig.isHttpOnly=true;context.sessionCookieConfig.isSecure=settings.secure }
     @Bean fun security(http:HttpSecurity,store:AuthStore,settings:SecuritySettings,audit:AuditLog,contexts:HttpSessionSecurityContextRepository,csrf:HttpSessionCsrfTokenRepository,manager:ServerManager):SecurityFilterChain {
-        val tokenFile=manager.root.resolve("security/proxy-token.txt")
-        if(!tokenFile.exists()) { val bytes=ByteArray(32);SecureRandom().nextBytes(bytes);Files.writeString(tokenFile,Base64.getUrlEncoder().withoutPadding().encodeToString(bytes));Files.setPosixFilePermissions(tokenFile,PosixFilePermissions.fromString("rw-------")) }
-        val token=tokenFile.readText().trim();require(token.length>=32)
+        val token=proxyToken(manager)
         http.csrf { it.csrfTokenRepository(csrf).csrfTokenRequestHandler(CsrfTokenRequestAttributeHandler()).ignoringRequestMatchers("/api/runners/pair","/api/runners/transfer/**") }
         http.securityContext { it.securityContextRepository(contexts) }
         http.requestCache { it.disable() }
@@ -135,5 +134,12 @@ class SecurityConfig {
         http.addFilterBefore(RequestGuard(settings,token,audit),CsrfFilter::class.java)
         http.addFilterBefore(SessionGuard(store),AnonymousAuthenticationFilter::class.java)
         return http.build()
+    }
+    companion object {
+        @Synchronized fun proxyToken(manager:ServerManager):String {
+            val tokenFile=manager.root.resolve("security/proxy-token.txt")
+            if(!tokenFile.exists()) { val bytes=ByteArray(32);SecureRandom().nextBytes(bytes);Files.writeString(tokenFile,Base64.getUrlEncoder().withoutPadding().encodeToString(bytes));Files.setPosixFilePermissions(tokenFile,PosixFilePermissions.fromString("rw-------")) }
+            val token=tokenFile.readText().trim();require(token.length>=32);return token
+        }
     }
 }

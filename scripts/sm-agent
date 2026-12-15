@@ -1,0 +1,17 @@
+#!/bin/sh
+# sm-agent: read-only ServerManager CLI for agents. See docs/AGENT-CLI.md.
+# The token comes from SM_AGENT_TOKEN_FILE (chmod 600) or --token-stdin, never from arguments.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+jar=${SM_AGENT_JAR:-}
+if [ -z "$jar" ]; then
+  for candidate in "$here"/../build/libs/server-manager-*.jar; do
+    case "$candidate" in *-plain.jar) continue ;; esac
+    [ -f "$candidate" ] && jar=$candidate
+  done
+fi
+if [ -z "$jar" ] || [ ! -f "$jar" ]; then
+  echo '{"ok":false,"error":{"code":"jar_not_found","message":"Set SM_AGENT_JAR or run ./gradlew bootJar"}}'
+  exit 7
+fi
+exec "${JAVA:-java}" -Xshare:auto -XX:TieredStopAtLevel=1 -jar "$jar" agent "$@"

@@ -8,6 +8,8 @@ import org.springframework.scheduling.annotation.EnableScheduling
 @EnableScheduling
 class Application
 fun main(args: Array<String>) {
+    // Agent CLI client mode: talks to a running manager over HTTP, never opens the data directory.
+    if(args.firstOrNull()=="agent") kotlin.system.exitProcess(AgentCli.run(args.drop(1).toTypedArray()))
     if(args.contains("--configure-agent-key") || args.contains("--check-agent-api") || args.contains("--list-agent-keys") || args.any {it.startsWith("--remove-agent-key=")}) {
         val root=java.nio.file.Path.of(System.getenv("SERVER_MANAGER_DATA") ?: ".local-data").toAbsolutePath()
         val store=AgentApiKeyStore(root.resolve("security/agent"))

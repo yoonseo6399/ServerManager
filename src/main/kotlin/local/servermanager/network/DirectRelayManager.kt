@@ -114,6 +114,10 @@ data class AgentRunnerView(val runnerId:String,val name:String,val relays:List<A
 data class VoiceChatServerView(val instanceId:String,val name:String,val capable:Boolean,val localStatus:VoiceChatStatus?=null,val runnerId:String?=null)
 data class DirectRelayView(val revision:Long,val config:DirectRelayConfig,val phase:String,val relays:List<RelayRunnerView>,val agents:List<AgentRunnerView>,val message:String,val gamePort:Int,val sableUdpBlockers:List<String> =emptyList(),val modes:List<RunnerModeView> =emptyList(),val voicechatServers:List<VoiceChatServerView> =emptyList())
 
+data class RelayHubDiagnostics(val gameListening:Boolean,val secureListening:Boolean,val connectedAgents:Int,val streams:Int,val lastBindError:String?,val rejects:Map<String,Long>)
+data class RelayLinkDiagnostics(val relayId:String,val state:String,val reason:String?,val streams:Int,val connectedAt:Long?)
+data class RunnerRelayDiagnostics(val mode:String,val consent:Boolean,val reportedAt:Long?,val bindOk:Boolean,val hostActive:Boolean,val hub:RelayHubDiagnostics?,val links:List<RelayLinkDiagnostics>)
+
 class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld,private val clock:()->Long={System.currentTimeMillis()}) {
     private val mapper=jacksonObjectMapper()
     private val secrets=ConcurrentHashMap<String,ByteArray>()
@@ -147,6 +151,13 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
         return true
     }
     // sentTargets survives a disconnect: the runner's agents (often in a resident host) keep their targets across manager reconnects.
+    /** Read-only snapshot of [id]'s last relay report for diagnostics; no secrets, routes or addresses. Null when the runner has not reported. */
+    fun diagnostics(id:String):RunnerRelayDiagnostics? {
+        val report=reports[id] ?: return null
+        return RunnerRelayDiagnostics(modeOf(id),report.consent.allowed,seenAt[id],report.bindOk,report.hostActive,
+            report.hub?.let {RelayHubDiagnostics(it.gameListening,it.secureListening,it.agents.size,it.agents.sumOf {a->a.streams},it.lastBindError,it.rejects)},
+            report.agents.map {RelayLinkDiagnostics(it.relayId,it.state,it.reason,it.streams,it.connectedAt)})
+    }
     fun onDisconnect(id:String){voiceCapable.remove(id);udpCapable.remove(id);reports.remove(id);consents.remove(id);seenAt.remove(id);sentHost.remove(id);sentAgent.remove(id)}
 
     private fun config()=store.config()
