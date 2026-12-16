@@ -74,6 +74,10 @@ class RunnerHostIntegrationTest {
                 input.println("UPDATE");assertTrue(first.waitFor(15,TimeUnit.SECONDS),lines.takeLast(20).joinToString("\n"));assertEquals(0,first.exitValue());assertTrue(lines.contains("UPDATE true"))
                 val consoleBefore=ConsolePosition.load(folder.resolve("console.seq"));assertTrue(consoleBefore>0)
                 echo("controller-exited");assertTrue(ProcessHandle.of(pid).orElseThrow().isAlive)
+                // This test stands in for the supervisor, so write the pointers RunnerBootstrap writes when it applies exit 75
+                // (previous.txt, then active.txt=target). Starting the same version after that is a real failed swap.
+                val running=Path.of("VERSION").readText().trim()
+                home.resolve("updates/previous.txt").writeText(running);home.resolve("updates/active.txt").writeText("99.0.0")
                 lines.clear();messages.clear();val (second,next)=controller()
                 await("running reattached"){messages.any {it.type=="state" && it.state=="RUNNING" && it.pid==pid}}
                 await("console replay"){messages.any {it.type=="log"}}
