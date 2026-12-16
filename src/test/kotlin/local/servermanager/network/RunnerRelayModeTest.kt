@@ -133,6 +133,31 @@ class RunnerRelayModeTest {
         assertTrue(manager.modesView().first {it.runnerId==third}.notes.any {"UNREACHABLE" in it && "SocketTimeoutException" in it})
     }
 
+    @Test fun `a freshly configured agent that is still dialing is not withdrawn, while a resident host's stale agent still is`() {
+        var now=1_000_000L
+        val w=object:World() {}
+        val manager=DirectRelayManager(w.store,w) {now}
+        w.allow(hub);manager.onConsent(hub,RelayConsentState(allowed=true,source="test"))
+        manager.save(DirectRelaySave(DirectRelayConfig(true,hub,agentHost="hub.example.net",publicHost="hub.example.net"),w.store.revision()))
+        manager.reconcile()
+        fun configs(agent:String)=w.sent.filter {it.first==agent && it.second.type=="drp-agent-config"}.map {mapper.readValue<AgentRelayConfig>(it.second.detail!!).relays.map {r->r.host}}
+        fun report(m:DirectRelayManager,agent:String,state:String)=m.onReport(agent,RunnerRelayReport(RelayConsentState(),null,listOf(AgentRelayStatus(hub,state,"ConnectException",0,null)),false,true))
+        assertEquals(listOf(listOf("hub.example.net")),configs(third))
+        // The agent this manager just configured reports its normal states while dialing (a fresh manager or a reconnected runner).
+        w.sent.clear()
+        now+=1_000;report(manager,third,"CONNECTING");manager.reconcile()
+        now+=1_000;report(manager,third,"UNREACHABLE");manager.reconcile()
+        assertTrue(configs(third).isEmpty(),"a first dial in progress must not be withdrawn and re-added")
+        // An agent that keeps failing is still refreshed once the cooldown since its first config has passed.
+        now+=120_000;report(manager,third,"UNREACHABLE");manager.reconcile()
+        assertEquals(listOf(emptyList(),listOf("hub.example.net")),configs(third))
+        // After a manager restart, a resident host may already report a stale agent before this manager configured it: refreshed at once.
+        val restarted=DirectRelayManager(w.store,w) {now}
+        restarted.onConsent(hub,RelayConsentState(allowed=true,source="test"))
+        w.sent.clear();report(restarted,mini,"UNREACHABLE");restarted.reconcile()
+        assertEquals(listOf(emptyList(),listOf("hub.example.net")),configs(mini))
+    }
+
     @Test fun `the central hub serves its own servers through itself`() {
         val w=World();w.enable()
         w.manager.setRunnerMode(hub,RelayMode.DIRECT,publicHost="x.example.net")

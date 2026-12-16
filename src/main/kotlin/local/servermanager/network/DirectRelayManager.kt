@@ -264,7 +264,12 @@ class DirectRelayManager(val store:DirectRelayStore,private val world:RelayWorld
                 if(!world.send(agent,RunnerMessage("drp-agent-config",detail=withdraw)))return@forEach
                 refreshedAt[agent]=clock()
             }
-            if(targets.isNotEmpty() || sentAgent.containsKey(agent))if(world.send(agent,RunnerMessage("drp-agent-config",detail=body))){sentAgent[agent]=body;sentTargets[agent]=targets.associate {it.relayId to "${it.host}:${it.port}"}}
+            // The first config of a session (fresh manager, or a runner that just reconnected) starts the refresh cooldown, like a
+            // refresh does. Otherwise the new agent's normal CONNECTING report is read as "stuck" and it is withdrawn while dialing;
+            // the draining agent can still finish its handshake and replace the fresh agent's tunnel at the hub, briefly leaving
+            // no tunnel for new players. Agents reported before this first config (a resident host's stale ones) are still refreshed.
+            val firstConfig=!sentAgent.containsKey(agent)
+            if(targets.isNotEmpty() || sentAgent.containsKey(agent))if(world.send(agent,RunnerMessage("drp-agent-config",detail=body))){sentAgent[agent]=body;sentTargets[agent]=targets.associate {it.relayId to "${it.host}:${it.port}"};if(firstConfig)refreshedAt[agent]=clock()}
         }
     }
 
