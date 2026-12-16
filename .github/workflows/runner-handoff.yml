@@ -39,7 +39,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/beta49" && cd "$RUNNER_TEMP/beta49"
           gh release download v0.7.0-beta.49 --repo "$GITHUB_REPOSITORY" --pattern 'ServerManager-Runner-UI-0.7.0-beta.49-windows-x64.zip' --pattern SHA256SUMS
           grep 'ServerManager-Runner-UI-0.7.0-beta.49-windows-x64.zip$' SHA256SUMS | sha256sum -c -
-          unzip -q -o ServerManager-Runner-UI-0.7.0-beta.49-windows-x64.zip -d zip
+          python -m zipfile -e ServerManager-Runner-UI-0.7.0-beta.49-windows-x64.zip zip
           jar=$(find zip -name runner-bootstrap.jar | head -1)
           echo "c616ebd38ee3d90d3fa0fbbadf20934ae0bb233079b2e3daaeb62e003bf45cb5  $jar" | sha256sum -c -
           cd "$GITHUB_WORKSPACE" && python scripts/test-runner-handoff.py --bootstrap-jar "$RUNNER_TEMP/beta49/$jar" --runner-jar "$RUNNER_JAR"
