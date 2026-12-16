@@ -92,12 +92,36 @@ class SecureChannel(private val socket:Socket,private val sendKey:ByteArray,priv
     @Volatile private var lastRx=opened
     private val ended=java.util.concurrent.atomic.AtomicBoolean()
     @Volatile private var lastSnapshot=opened
-    internal fun queuedWrites(events:RelayEvents,context:Map<String,Any?>) {
+    // Only the dialing agent probes. A hub may disappear without a FIN, even while receive()
+    // is partway through a frame. Never restart a partially consumed frame on a read timeout.
+    internal class Heartbeat(idleMillis:Long=15_000,timeoutMillis:Long=60_000) {
+        val idleNanos=TimeUnit.MILLISECONDS.toNanos(idleMillis)
+        val timeoutNanos=TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+    }
+    internal fun queuedWrites(events:RelayEvents,context:Map<String,Any?>,heartbeat:Heartbeat?=null) {
         this.events=events;this.context=context
         writer=RelayFrameWriter(::writeFrame,{close(it)},events,context)
         events.emit("tunnel_opened",context)
+        // One outstanding probe per channel. Only the watchdog writes this timestamp.
+        var pingAt:Long?=null
         RelayIoWatchdog.register(this) {
-            if(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-lastSnapshot)>=60) {
+            val now=System.nanoTime()
+            if(heartbeat!=null && !ended.get()) {
+                val sentAt=pingAt
+                // lastRx advances only after authenticated decryption, including a PONG.
+                when {
+                    sentAt==null -> if(now-lastRx>=heartbeat.idleNanos) {
+                        send(PING,0) // enqueue only, never write the socket on the timer
+                        pingAt=now
+                    }
+                    lastRx-sentAt>=0 -> pingAt=null
+                    now-sentAt>=heartbeat.timeoutNanos -> {
+                        close("HEARTBEAT_TIMEOUT") // unblock the reader and reuse the normal retry loop
+                        return@register
+                    }
+                }
+            }
+            if(TimeUnit.NANOSECONDS.toSeconds(now-lastSnapshot)>=60) {
                 lastSnapshot=System.nanoTime();events.emit("tunnel_snapshot",context+stats())
             }
         }
@@ -527,6 +551,7 @@ class DirectRelayAgent(private val endpoint:()->RelayEndpoint?,private val gameP
     @Volatile private var stopped=false
     @Volatile private var channel:SecureChannel?=null
     private var loop:Thread?=null
+    internal var heartbeat=SecureChannel.Heartbeat()
     @Volatile private var draining=false
     @Synchronized fun start() {if(loop!=null)return;loop=Thread.ofVirtual().start {run()}}
     fun streamCount()=streams.size
@@ -552,7 +577,7 @@ class DirectRelayAgent(private val endpoint:()->RelayEndpoint?,private val gameP
                 val socket=Socket();socket.connect(InetSocketAddress(target.host,target.port),5000);socket.soTimeout=10000;socket.tcpNoDelay=true
                 val tunnel=try {DirectRelayHandshake.client(socket,target.ticket)} catch(e:Exception){runCatching {socket.close()};throw e}
                 socket.soTimeout=0
-                tunnel.queuedWrites(events,mapOf("side" to "agent","connectionId" to java.util.UUID.randomUUID().toString(),"host" to target.host,"port" to target.port))
+                tunnel.queuedWrites(events,mapOf("side" to "agent","connectionId" to java.util.UUID.randomUUID().toString(),"host" to target.host,"port" to target.port),heartbeat)
                 channel=tunnel;connectedAt=System.currentTimeMillis();state=RelayAgentState.CONNECTED;reason=null;failures=0
                 datagrams=DatagramOutbox {bytes->runCatching {val b=java.nio.ByteBuffer.wrap(bytes);val stream=b.int;tunnel.send(SecureChannel.UDP_DOWN,stream,ByteArray(b.remaining()).also(b::get));true}.getOrDefault(false)}
                 voiceOutbox=DatagramOutbox {bytes->runCatching {val b=java.nio.ByteBuffer.wrap(bytes);val session=b.int;tunnel.send(SecureChannel.VOICE_DOWN,session,ByteArray(b.remaining()).also(b::get));true}.getOrDefault(false)}
@@ -560,7 +585,9 @@ class DirectRelayAgent(private val endpoint:()->RelayEndpoint?,private val gameP
                 if(!stopped && state==RelayAgentState.CONNECTED){state=RelayAgentState.UNREACHABLE;reason="중계 실행기 연결이 끊겼습니다"}
             } catch(e:DirectRelayRejected){state=RelayAgentState.REJECTED;reason=e.reason}
             catch(e:Exception){state=RelayAgentState.UNREACHABLE;reason="중계 실행기에 연결하지 못했습니다: ${e.javaClass.simpleName}";events.emit("agent_connection_failed",mapOf("errorType" to relayError(e)))}
-            if(stopped)break
+            // Closing the socket during an intentional drain can wake receive() with an exception.
+            // Never publish that as the final state or schedule another ticket request.
+            if(stopped || draining) {state=RelayAgentState.IDLE;reason=null;break}
             val retryMillis=backoffMillis[minOf(failures++,backoffMillis.size-1)]
             events.emit("agent_retry",mapOf("state" to state.name,"attempt" to failures,"retryMs" to retryMillis,"errorType" to relayError(lookup.exceptionOrNull())))
             try {Thread.sleep(retryMillis)} catch(_:InterruptedException){break}
