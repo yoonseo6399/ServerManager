@@ -1,9 +1,9 @@
 name: Runner supervisor handoff
 on:
   push:
-    paths: ['packaging/runner/**', 'scripts/test-runner-handoff.py', 'scripts/verify-staged-runner-update.py', 'src/main/kotlin/local/servermanager/app/UpdateCoordinator.kt', 'src/main/kotlin/local/servermanager/runner/RunnerMain.kt', 'src/main/kotlin/local/servermanager/runner/RunnerUpdater.kt', 'src/test/kotlin/local/servermanager/app/UpdateCoordinatorTest.kt', 'src/test/kotlin/local/servermanager/runner/RunnerUpdateTest.kt', '.github/workflows/runner-handoff.yml']
+    paths: ['VERSION', 'packaging/runner/**', 'scripts/test-runner-handoff.py', 'scripts/verify-staged-runner-update.py', 'src/main/kotlin/local/servermanager/app/UpdateCoordinator.kt', 'src/main/kotlin/local/servermanager/runner/RunnerMain.kt', 'src/main/kotlin/local/servermanager/runner/RunnerUpdater.kt', 'src/test/kotlin/local/servermanager/app/UpdateCoordinatorTest.kt', 'src/test/kotlin/local/servermanager/runner/RunnerUpdateTest.kt', '.github/workflows/runner-handoff.yml']
   pull_request:
-    paths: ['packaging/runner/**', 'scripts/test-runner-handoff.py', 'scripts/verify-staged-runner-update.py', 'src/main/kotlin/local/servermanager/app/UpdateCoordinator.kt', 'src/main/kotlin/local/servermanager/runner/RunnerMain.kt', 'src/main/kotlin/local/servermanager/runner/RunnerUpdater.kt', 'src/test/kotlin/local/servermanager/app/UpdateCoordinatorTest.kt', 'src/test/kotlin/local/servermanager/runner/RunnerUpdateTest.kt', '.github/workflows/runner-handoff.yml']
+    paths: ['VERSION', 'packaging/runner/**', 'scripts/test-runner-handoff.py', 'scripts/verify-staged-runner-update.py', 'src/main/kotlin/local/servermanager/app/UpdateCoordinator.kt', 'src/main/kotlin/local/servermanager/runner/RunnerMain.kt', 'src/main/kotlin/local/servermanager/runner/RunnerUpdater.kt', 'src/test/kotlin/local/servermanager/app/UpdateCoordinatorTest.kt', 'src/test/kotlin/local/servermanager/runner/RunnerUpdateTest.kt', '.github/workflows/runner-handoff.yml']
   workflow_dispatch:
 permissions:
   contents: read

@@ -2,6 +2,7 @@ name: Signed macOS release
 on:
   push:
     tags: ['v*']
+    branches: ['ci/edward-beta54-signed']
   workflow_dispatch:
     inputs:
       skip_full_tests:
@@ -31,6 +32,7 @@ jobs:
       - name: Validate release version
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$(cat VERSION)"; fi
+          if [[ "$GITHUB_REF" == refs/heads/ci/edward-beta54-signed ]]; then test "$(cat VERSION)" = 0.7.0-beta.54; fi
       - run: npm ci --prefix frontend && npm run build --prefix frontend
       - name: Prepare pinned official YouTube dependencies
         run: python3 scripts/prepare-youtube-source.py
@@ -57,7 +59,7 @@ jobs:
           python3 scripts/prepare-release.py
           rm -f "$UPDATE_SIGNING_KEY_FILE"
       - name: Create release tag after validated manual build
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/ci/edward-beta54-signed' }}
         run: |
           tag="v$(cat VERSION)"
           existing="$(git ls-remote origin "refs/tags/$tag" | cut -f1)"
@@ -69,7 +71,22 @@ jobs:
           fi
           # checkout's GITHUB_TOKEN creates the tag without starting another push workflow.
           # Manual skip_full_tests therefore remains the sole build for this release.
+      - name: Retain signed Edward candidate without publishing a release
+        if: github.ref == 'refs/heads/ci/edward-beta54-signed'
+        uses: actions/upload-artifact@v4
+        with:
+          name: edward-beta54-signed
+          path: |
+            dist/ServerManager-Runner-UI-0.7.0-beta.54-windows-x64.zip
+            dist/ServerManager-Runner-0.7.0-beta.54-windows-x64.zip
+            dist/server-manager-0.7.0-beta.54.jar
+            dist/update.properties
+            dist/update.sig
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
       - name: Publish immutable version assets
+        if: github.ref != 'refs/heads/ci/edward-beta54-signed'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
