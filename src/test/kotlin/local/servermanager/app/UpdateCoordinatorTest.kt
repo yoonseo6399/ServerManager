@@ -132,6 +132,67 @@ class UpdateCoordinatorTest {
         assertEquals(2,g.read()!!.attempts)
         assertIs<ActivationGuard.Outcome.RolledBack>(g.check("0.5.1",now=10))
     }
+    /**
+     * Edward 2026-12-16: beta.49 exited 75 for beta.53, nothing launched beta.53 (previous.txt untouched since Dec 9), and the
+     * next cold start of beta.49 used to mark beta.53 failed and delete the signed pending marker.
+     */
+    @Test fun `a cold start of the old version after an uncaught handoff keeps the signed target pending`() {
+        val h=home();val updates=(h/"updates").createDirectories();val g=ActivationGuard(h)
+        val previous=(updates/"previous.txt").also {it.writeText("0.7.0-beta.47")};Files.setLastModifiedTime(previous,java.nio.file.attribute.FileTime.fromMillis(1_000))
+        (updates/"active.txt").writeText("0.7.0-beta.49");(updates/"pending.txt").writeText("0.7.0-beta.53")
+        val begun=System.currentTimeMillis();g.begin(UpdateComponents.RUNNER_CONTROL,"0.7.0-beta.49","0.7.0-beta.53",600_000,now=begun)
+        val missed=assertIs<ActivationGuard.Outcome.NotApplied>(g.check("0.7.0-beta.49",now=begun+72*60_000))
+        assertEquals("0.7.0-beta.53" to "0.7.0-beta.49",missed.target to missed.running)
+        assertFalse((h/"failed-update-version.txt").exists(),"an untried version is not a failed version")
+        assertEquals("0.7.0-beta.53",(updates/"pending.txt").readText());assertEquals("0.7.0-beta.49",(updates/"active.txt").readText())
+        assertEquals("0.7.0-beta.53",UpdateRollback.pending(h,"0.7.0-beta.49",true),"the next supervised handoff can still apply it")
+        // Bounded: a second untried handoff for the same target falls back to the old rollback.
+        g.begin(UpdateComponents.RUNNER_CONTROL,"0.7.0-beta.49","0.7.0-beta.53",600_000,now=begun+73*60_000)
+        assertIs<ActivationGuard.Outcome.RolledBack>(g.check("0.7.0-beta.49",now=begun+80*60_000))
+        assertEquals("0.7.0-beta.53",(h/"failed-update-version.txt").readText().trim());assertFalse((updates/"pending.txt").exists())
+    }
+    @Test fun `supervisor evidence after the handoff still rolls back a target that really failed`() {
+        for(evidence in listOf("swap","readiness","rejected")) {
+            val h=home();val updates=(h/"updates").createDirectories();val g=ActivationGuard(h)
+            (updates/"pending.txt").writeText("0.7.0-beta.53")
+            g.begin(UpdateComponents.RUNNER_CONTROL,"0.7.0-beta.49","0.7.0-beta.53",600_000,now=System.currentTimeMillis()-5_000)
+            when(evidence) { // exactly what RunnerBootstrap (installed beta.49 copy included) writes on each path
+                "swap" -> (updates/"previous.txt").writeText("0.7.0-beta.49")
+                "readiness" -> (h/"failed-update-version.txt").writeText("0.7.0-beta.53")
+                else -> (h/"update-error.txt").writeText("Runner update signature mismatch")
+            }
+            val back=assertIs<ActivationGuard.Outcome.RolledBack>(g.check("0.7.0-beta.49"),evidence)
+            assertEquals("0.7.0-beta.53",back.failed);assertEquals("0.7.0-beta.53",(h/"failed-update-version.txt").readText().trim())
+        }
+    }
+    @Test fun `the shared guard keeps the manager app rollback unchanged`() {
+        val h=home();val updates=(h/"updates").createDirectories();val g=ActivationGuard(h)
+        (updates/"pending.txt").writeText("0.7.0-beta.53")
+        g.begin(UpdateComponents.MANAGER_APP,"0.7.0-beta.49","0.7.0-beta.53",600_000,now=System.currentTimeMillis())
+        val back=assertIs<ActivationGuard.Outcome.RolledBack>(g.check("0.7.0-beta.49"),"no supervisor evidence, but NotApplied is runner-only")
+        assertEquals("0.7.0-beta.53",back.failed);assertEquals("0.7.0-beta.53",(h/"failed-update-version.txt").readText().trim());assertFalse((updates/"pending.txt").exists())
+    }
+    @Test fun `markers older than the handoff are not taken as supervisor evidence`() {
+        for(stale in listOf("active","failed","previous","update-error")) {
+            val h=home();val updates=(h/"updates").createDirectories();val g=ActivationGuard(h)
+            val marker=when(stale) {
+                "active" -> (updates/"active.txt").also {it.writeText("0.7.0-beta.53")}
+                "failed" -> (h/"failed-update-version.txt").also {it.writeText("0.7.0-beta.53")}
+                "previous" -> (updates/"previous.txt").also {it.writeText("0.7.0-beta.47")}
+                else -> (h/"update-error.txt").also {it.writeText("Runner update hash mismatch")}
+            }
+            Files.setLastModifiedTime(marker,java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()-86_400_000))
+            (updates/"pending.txt").writeText("0.7.0-beta.53")
+            g.begin(UpdateComponents.RUNNER_CONTROL,"0.7.0-beta.49","0.7.0-beta.53",600_000,now=System.currentTimeMillis())
+            assertIs<ActivationGuard.Outcome.NotApplied>(g.check("0.7.0-beta.49"),stale)
+            assertEquals("0.7.0-beta.53",(updates/"pending.txt").readText(),stale)
+        }
+    }
+    @Test fun `journals written before the fix keep the old rollback on version mismatch`() {
+        val h=home();(h/"updates").createDirectories()
+        (h/"updates/activation.json").writeText("""{"component":"RUNNER_CONTROL","from":"0.7.0-beta.49","to":"0.7.0-beta.50","attempts":1,"deadlineMillis":${System.currentTimeMillis()+60_000}}""")
+        assertIs<ActivationGuard.Outcome.RolledBack>(ActivationGuard(h).check("0.7.0-beta.49"))
+    }
     @Test fun `the coordinator reports a rolled back update as failed with the restored version`() {
         val h=home();val c=UpdateCoordinator(h);c.update(UpdateComponents.RUNNER_CONTROL,"0.5.1","0.5.2","RECONNECTING")
         c.reconcileStart(UpdateComponents.RUNNER_CONTROL,"0.5.1","0.5.2")

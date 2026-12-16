@@ -174,12 +174,13 @@ class ActivationGuard(private val home:Path) {
     private val updates=home.resolve("updates")
     private val pending=updates.resolve("activation.json")
     private val mapper=jacksonObjectMapper()
-    data class Pending(val component:String,val from:String,val to:String,val attempts:Int,val deadlineMillis:Long)
+    /** [startedMillis] is 0 in journals written before beta.54; those keep the old rollback-on-mismatch behaviour. */
+    data class Pending(val component:String,val from:String,val to:String,val attempts:Int,val deadlineMillis:Long,val startedMillis:Long=0)
     private fun text(path:Path)=path.takeIf {it.exists()}?.readText()?.trim()
     private fun atomic(path:Path,value:String){path.parent.createDirectories();val t=Files.createTempFile(path.parent,".w-",".tmp");try {t.writeText(value);Files.move(t,path,ATOMIC_MOVE,REPLACE_EXISTING)} finally {t.deleteIfExists()}}
     fun begin(component:String,from:String,to:String,deadlineMillis:Long,now:Long=System.currentTimeMillis()) {
         // active.txt/previous.txt belong to the supervisor (RunnerBootstrap); this journal only records what must be confirmed.
-        atomic(pending,mapper.writeValueAsString(Pending(component,from,to,(read()?.takeIf {it.to==to}?.attempts ?: 0)+1,now+deadlineMillis)))
+        atomic(pending,mapper.writeValueAsString(Pending(component,from,to,(read()?.takeIf {it.to==to}?.attempts ?: 0)+1,now+deadlineMillis,now)))
     }
     fun read():Pending?=runCatching {mapper.readValue(pending.readText(),Pending::class.java)}.getOrNull()
     fun confirm(running:String):Boolean {
@@ -192,6 +193,20 @@ class ActivationGuard(private val home:Path) {
         data class Confirmed(val version:String):Outcome
         data class RolledBack(val failed:String,val restored:String,val reason:String):Outcome
         data class Waiting(val version:String,val remainingMillis:Long):Outcome
+        /** The old layer exited for the handoff but no supervisor ever tried [target]: keep it pending, do not mark it failed. */
+        data class NotApplied(val target:String,val running:String):Outcome
+    }
+    /**
+     * Evidence that a supervisor (any RunnerBootstrap since 0.6, including installed copies the signed update cannot replace)
+     * acted on the staged version after the journal was written. Its swap writes previous.txt then active.txt=target; a failed
+     * readiness check writes failed-update-version.txt=target; a rejected package writes update-error.txt.
+     */
+    private fun supervisorTried(p:Pending):Boolean {
+        // Every marker must be newer than the handoff: a pointer left by an earlier attempt or install is not evidence.
+        fun since(path:Path)=runCatching {path.exists() && Files.getLastModifiedTime(path).toMillis()>=p.startedMillis}.getOrDefault(true)
+        fun names(path:Path)=since(path) && text(path)==p.to
+        return names(updates.resolve("active.txt")) || names(home.resolve("failed-update-version.txt")) ||
+            since(updates.resolve("previous.txt")) || since(home.resolve("update-error.txt"))
     }
     /** Evaluated at every control-layer start. [running] is the version that actually started. */
     fun check(running:String,now:Long=System.currentTimeMillis(),maxAttempts:Int=2):Outcome {
@@ -200,6 +215,10 @@ class ActivationGuard(private val home:Path) {
             p.to==running && now<=p.deadlineMillis -> Outcome.Waiting(running,p.deadlineMillis-now)
             p.to==running -> rollback(p,"시작 확인 제한 시간을 넘겼습니다")
             p.attempts>=maxAttempts -> rollback(p,"새 버전이 ${p.attempts}번 시작에 실패했습니다")
+            // Cold start of the old version after the handoff exit (no supervisor caught exit 75): nothing was tried, so the
+            // signed target stays pending for the next supervised handoff. Bounded by maxAttempts above.
+            // Runner control only: the desktop manager has no separate supervisor-liveness gate in front of its handoff.
+            p.component==UpdateComponents.RUNNER_CONTROL && running==p.from && p.startedMillis>0 && !supervisorTried(p) -> Outcome.NotApplied(p.to,running)
             else -> rollback(p,"실행된 버전($running)이 목표 버전(${p.to})과 다릅니다")
         }
     }

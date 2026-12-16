@@ -126,10 +126,12 @@ public class RunnerSetupTest {
                         if ($task.Actions.Execute -ne $expected) { throw 'Wrong runtime' }
                         if ($task.Principal.RunLevel -ne 'Limited') { throw 'Unexpected elevation' }
                         if ($task.Triggers.CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger') { throw 'Wrong trigger' }
+                        if ($task.Settings.ExecutionTimeLimit -ne 'PT0S') { throw ('Supervisor time limit ' + $task.Settings.ExecutionTimeLimit) }
+                        if ($task.Settings.StopIfGoingOnBatteries -or $task.Settings.DisallowStartIfOnBatteries) { throw 'Supervisor stops on battery' }
                         """,target,true,label);
                     service.configure(target,home,false);
                     RunnerSetup.runPowerShell("if (Get-ScheduledTask -TaskName $env:SM_SETUP_TASK -ErrorAction SilentlyContinue) { throw 'Task remains after OFF' }",target,false,label);
-                    System.out.println("Actual isolated Windows task: windowless bundled Java, limited user, login trigger and startup OFF passed.");
+                    System.out.println("Actual isolated Windows task: windowless bundled Java, limited user, login trigger, no time/battery stop and startup OFF passed.");
                 } finally {service.configure(target,home,false);}
             }
             System.out.println("Runner setup: URL/CLI validation, startup choice, active lock, staged copy, rollback, data preservation, symlink safety, enrollment/redaction and original-folder binding/locks/duplicates passed.");

@@ -138,6 +138,13 @@ object RunnerMain {
 class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,updateService:RunnerUpdater?=null,private val supervisedRestart:Boolean=System.getenv("RUNNER_BOOTSTRAP_PROTOCOL")?.toIntOrNull()?.let {it>=1}==true):WebSocket.Listener {
     private val serviceBootId=UUID.randomUUID().toString()
     internal var restartProcess:()->Unit={kotlin.system.exitProcess(75)}
+    /**
+     * Exit 75 is only a handoff if the supervisor that launched this layer is still waiting for it. On Windows the supervisor
+     * can disappear while this child keeps running (observed: parent PID gone, child alive); exiting then leaves the computer
+     * offline and the next cold start runs the old version. The launching parent is captured once: macOS/Linux reparent an
+     * orphan to launchd/init (a live parent()), while the captured handle's isAlive also compares start time against PID reuse.
+     */
+    internal var supervisorAlive:()->Boolean=ProcessHandle.current().parent().orElse(null).let {launcher->{launcher?.isAlive==true}}
     // A newer manager may add fields to messages and instances; ignore them instead of dropping the whole command.
     private val mapper=jacksonObjectMapper().configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,false)
     private val client=HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(15)).build()
@@ -147,7 +154,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     private val preparing=ConcurrentHashMap.newKeySet<String>()
     private val lifecycle=Any()
     private val updater=updateService ?: if(System.getenv("RUNNER_PACKAGE_HOME")!=null) RunnerUpdater(home,version()) {state->
-        if(state.phase=="READY" && pauseAfterDownload)updatePauseRequested=true
+        if(state.phase=="READY" && pauseAfterDownload && supervisorAlive())updatePauseRequested=true
         send(RunnerMessage("update-status",detail=mapper.writeValueAsString(state)))
         // Mirror into the component status; the current waitReason (if any) is kept by the coordinator on WAITING.
         val stage=when(state.phase){"CHECKING"->"CHECKING";"DOWNLOADING"->"DOWNLOADING";"VERIFYING"->"VERIFYING";"READY","WAITING","PAUSING"->"WAITING";"FAILED"->"FAILED";"CURRENT","IDLE"->"IDLE";else->null}
@@ -386,7 +393,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             coordinator.update(UpdateComponents.RUNNER_CONTROL,version(),service.status().latest,"FAILED",error=UpdateRedaction.text(it.message ?: "업데이트 검증 실패"));reportUpdateDetail()
         }
         if(service.pending()) {
-            if(pauseAfterDownload)updatePauseRequested=true
+            // Pausing transfers only makes sense if a supervisor can apply the update; otherwise they would stay blocked.
+            if(pauseAfterDownload && supervisorAlive())updatePauseRequested=true
             service.phase(if(updatePauseRequested && processes.values.none {it.isAlive})"PAUSING" else "WAITING")
         } else if(service.status().phase in setOf("CURRENT","FAILED")){pauseAfterDownload=false}
     }
@@ -403,6 +411,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         when(val outcome=activation.check(version())) {
             is ActivationGuard.Outcome.Waiting -> {activation.confirm(version());coordinator.update(UpdateComponents.RUNNER_CONTROL,version(),null,"DONE",message="새 제어 계층이 관리 서버와 상주 서비스에 연결됐습니다")}
             is ActivationGuard.Outcome.RolledBack -> coordinator.update(UpdateComponents.RUNNER_CONTROL,outcome.restored,outcome.failed,"FAILED",error=outcome.reason)
+            is ActivationGuard.Outcome.NotApplied -> coordinator.update(UpdateComponents.RUNNER_CONTROL,outcome.running,outcome.target,"WAITING",waitReason=if(supervisorAlive())"APPLY_WHEN_SAFE" else "SUPERVISOR_MISSING",
+                message="이전 종료 때 실행기 감독 프로세스가 업데이트를 적용하지 않았습니다 · 서명된 ${outcome.target}은 대기 상태로 유지")
             else -> {}
         }
         hosted?.let {h->
@@ -530,7 +540,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             val root=home.resolve("instances")
             val dirs=if(root.exists())root.listDirectoryEntries().filter {it.isDirectory()} else emptyList()
             when {
-                !supervisedRestart -> "UNSUPERVISED"
+                !supervisedRestart || !supervisorAlive() -> "UNSUPERVISED"
                 updatePauseRequested -> "BUSY"
                 updater?.pending()==true || updater?.busy()==true -> "UPDATE_PENDING"
                 hostReplacing -> "HOST_REPLACING"
@@ -551,6 +561,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         val service=updater ?: return false
         if(service.busy() || !service.pending())return false
         val target=pendingProps()?.getProperty("version") ?: service.status().latest
+        if(!supervisorAlive())return waitingFor(service,"SUPERVISOR_MISSING","실행기 감독 프로세스가 없어 연결을 유지합니다 · 실행기를 다시 시작하면 적용됩니다").let {false}
         if(tcpRelay?.busy()==true || directRelay.busy()) {
             val streams=(tcpRelay?.streamCount() ?: 0)+directRelay.streamTotal()
             return waitingFor(service,"RELAY_STREAMS_ACTIVE","플레이어 연결 ${streams}개가 끝나면 자동으로 적용됩니다").let {false}

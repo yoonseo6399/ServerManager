@@ -35,6 +35,13 @@ public final class RunnerBootstrap {
   MessageDigest hash=MessageDigest.getInstance("SHA-256");try(InputStream input=Files.newInputStream(jar)){byte[] b=new byte[65536];for(int n;(n=input.read(b))!=-1;)hash.update(b,0,n);}
   if(!HexFormat.of().formatHex(hash.digest()).equals(p.getProperty("sha256")))throw new SecurityException("Runner update hash mismatch");return jar;
  }
+ /** Failures of the staged package itself (signature, manifest, size, hash, its own missing files). Key or pointer IO is not. */
+ static boolean packageRejected(Exception failure){
+  return failure instanceof SecurityException || failure instanceof SignatureException || failure instanceof NumberFormatException
+   || (failure instanceof NoSuchFileException missing && missing.getFile()!=null && Path.of(missing.getFile()).toAbsolutePath().normalize().startsWith(updates));
+ }
+ /** Supervisor-side handoff trouble that says nothing about the package: kept apart from update-error.txt, pending untouched. */
+ static void handoffError(Exception failure){try{atomic(home.resolve("handoff-error.txt"),failure.getClass().getSimpleName()+": "+failure.getMessage());}catch(IOException ignored){}}
  static void run()throws Exception{
   String configured=System.getenv("RUNNER_PACKAGE_HOME");
   packageHome=configured!=null?Path.of(configured).toAbsolutePath().normalize():Path.of(RunnerBootstrap.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toAbsolutePath().getParent();
@@ -63,7 +70,21 @@ public final class RunnerBootstrap {
     int exit=child.waitFor();child=null;
     if(exit==75){
      String pending=text(updates.resolve("pending.txt"),active);
-     if(compare(pending,active)>0 || approvedRollback(pending,active)){verified(pending);atomic(updates.resolve("previous.txt"),active);active=pending;activate(active);Files.deleteIfExists(updates.resolve("pending.txt"));Files.deleteIfExists(updates.resolve("rollback-approved.txt"));rolledBack=false;}
+     if(compare(pending,active)>0 || approvedRollback(pending,active)){
+      // Neither outcome may end the supervisor (that leaves the computer offline with the old child gone).
+      boolean accepted=false;
+      try{verified(pending);accepted=true;}
+      catch(Exception failure){
+       if(!packageRejected(failure)){handoffError(failure);continue;}
+       // Only a package that failed its own checks is dropped; this stops an exit-75 loop on the same bad files.
+       atomic(home.resolve("update-error.txt"),String.valueOf(failure.getMessage()));Files.deleteIfExists(updates.resolve("pending.txt"));
+      }
+      if(accepted){
+       String from=active;
+       try{atomic(updates.resolve("previous.txt"),from);activate(pending);active=pending;rolledBack=false;Files.deleteIfExists(updates.resolve("pending.txt"));Files.deleteIfExists(updates.resolve("rollback-approved.txt"));}
+       catch(IOException failure){handoffError(failure);try{if(pending.equals(text(updates.resolve("active.txt"),from))){active=pending;rolledBack=false;}}catch(IOException ignored){}}
+      }
+     }
     }else Thread.sleep(10000);
    }
   }

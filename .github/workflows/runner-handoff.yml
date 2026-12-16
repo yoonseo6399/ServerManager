@@ -1,0 +1,50 @@
+name: Runner supervisor handoff
+on:
+  push:
+    paths: ['packaging/runner/**', 'scripts/test-runner-handoff.py', 'scripts/verify-staged-runner-update.py', 'src/main/kotlin/local/servermanager/app/UpdateCoordinator.kt', 'src/main/kotlin/local/servermanager/runner/RunnerMain.kt', 'src/main/kotlin/local/servermanager/runner/RunnerUpdater.kt', 'src/test/kotlin/local/servermanager/app/UpdateCoordinatorTest.kt', 'src/test/kotlin/local/servermanager/runner/RunnerUpdateTest.kt', '.github/workflows/runner-handoff.yml']
+  pull_request:
+    paths: ['packaging/runner/**', 'scripts/test-runner-handoff.py', 'scripts/verify-staged-runner-update.py', 'src/main/kotlin/local/servermanager/app/UpdateCoordinator.kt', 'src/main/kotlin/local/servermanager/runner/RunnerMain.kt', 'src/main/kotlin/local/servermanager/runner/RunnerUpdater.kt', 'src/test/kotlin/local/servermanager/app/UpdateCoordinatorTest.kt', 'src/test/kotlin/local/servermanager/runner/RunnerUpdateTest.kt', '.github/workflows/runner-handoff.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  handoff:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare pinned official YouTube dependencies
+        run: python scripts/prepare-youtube-source.py
+      - name: Build the runner jar from this checkout
+        shell: bash
+        run: ./gradlew bootJar --no-daemon && echo "RUNNER_JAR=$GITHUB_WORKSPACE/build/libs/server-manager-$(cat VERSION).jar" >> "$GITHUB_ENV"
+      - name: Handoff with this checkout's bootstrap and the real runner (throwaway identity, unreachable loopback manager, no resident host)
+        shell: bash
+        run: python scripts/test-runner-handoff.py --runner-jar "$RUNNER_JAR"
+      - name: Same fixture under the shipped beta.49 bootstrap (checksum-pinned, as installed on affected computers)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/beta49" && cd "$RUNNER_TEMP/beta49"
+          gh release download v0.7.0-beta.49 --repo "$GITHUB_REPOSITORY" --pattern 'ServerManager-Runner-UI-0.7.0-beta.49-windows-x64.zip' --pattern SHA256SUMS
+          grep 'ServerManager-Runner-UI-0.7.0-beta.49-windows-x64.zip$' SHA256SUMS | sha256sum -c -
+          unzip -q -o ServerManager-Runner-UI-0.7.0-beta.49-windows-x64.zip -d zip
+          jar=$(find zip -name runner-bootstrap.jar | head -1)
+          echo "c616ebd38ee3d90d3fa0fbbadf20934ae0bb233079b2e3daaeb62e003bf45cb5  $jar" | sha256sum -c -
+          cd "$GITHUB_WORKSPACE" && python scripts/test-runner-handoff.py --bootstrap-jar "$RUNNER_TEMP/beta49/$jar" --runner-jar "$RUNNER_JAR"
+      - name: Task Scheduler settings and installer (Windows task assertions run only on Windows)
+        run: python scripts/test-runner-setup.py
+      - name: Activation guard and supervisor-gated restart
+        shell: bash
+        run: ./gradlew test --tests local.servermanager.UpdateCoordinatorTest --tests local.servermanager.RunnerUpdateTest --tests local.servermanager.RunnerServiceRestartTest --no-daemon

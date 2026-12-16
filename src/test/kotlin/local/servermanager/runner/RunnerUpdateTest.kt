@@ -79,6 +79,46 @@ class RunnerUpdateTest {
             verify(service,timeout(3000)).install("0.6.2",false,true)
         }finally{agent.shutdownGracefully()}
     }
+    @Test fun `an orphaned control layer keeps its connection instead of exiting into a missing supervisor`() {
+        val service=mock(RunnerUpdater::class.java);`when`(service.pending()).thenReturn(true);`when`(service.status()).thenReturn(RunnerUpdateStatus("READY","0.7.0-beta.53"))
+        temp.resolve("updates/0.7.0-beta.53").createDirectories().resolve("update.properties").writeText("version=0.7.0-beta.53\n")
+        temp.resolve("updates/pending.txt").writeText("0.7.0-beta.53")
+        val agent=RunnerAgent(temp,RunnerIdentity("https://localhost","fixture","fixture","unused","MAC"),service,supervisedRestart=true)
+        agent.supervisorAlive={false}
+        try {
+            assertFalse(agent.restartForUpdate(),"exit 75 without a supervisor leaves the computer offline")
+            assertNull(ActivationGuard(temp).read(),"no handoff journal, so the next start cannot blame the target")
+            val row=UpdateCoordinator(temp).current(UpdateComponents.RUNNER_CONTROL)!!
+            assertEquals("WAITING" to "SUPERVISOR_MISSING",row.stage to row.waitReason)
+            assertEquals("0.7.0-beta.53",temp.resolve("updates/pending.txt").readText())
+            assertEquals("UNSUPERVISED",agent.restartRequested("orphan"),"manager restart is refused for the same reason")
+            agent.supervisorAlive={true}
+            assertTrue(agent.restartForUpdate());assertEquals("0.7.0-beta.53",ActivationGuard(temp).read()!!.to)
+        }finally{agent.shutdownGracefully()}
+    }
+    @Test fun `a missed handoff is reported as waiting, keeps its journal and never pauses transfers without a supervisor`() {
+        val service=mock(RunnerUpdater::class.java);`when`(service.pending()).thenReturn(true);`when`(service.status()).thenReturn(RunnerUpdateStatus("READY","9.9.9"))
+        val updates=temp.resolve("updates").createDirectories();updates.resolve("pending.txt").writeText("9.9.9")
+        updates.resolve("9.9.9").createDirectories().resolve("update.properties").writeText("version=9.9.9\n")
+        val running=RunnerAgent.version()
+        val agent=RunnerAgent(temp,RunnerIdentity("https://localhost","fixture","fixture","unused","MAC"),service,supervisedRestart=true)
+        agent.supervisorAlive={false}
+        fun pausing()=RunnerAgent::class.java.getDeclaredField("updatePauseRequested").also {it.isAccessible=true}.getBoolean(agent)
+        val confirm=RunnerAgent::class.java.getDeclaredMethod("confirmActivation").also {it.isAccessible=true}
+        try {
+            ActivationGuard(temp).begin(UpdateComponents.RUNNER_CONTROL,running,"9.9.9",600_000)
+            confirm.invoke(agent)
+            val row=UpdateCoordinator(temp).current(UpdateComponents.RUNNER_CONTROL)!!
+            assertEquals(listOf("WAITING","SUPERVISOR_MISSING","9.9.9",running),listOf(row.stage,row.waitReason,row.target,row.current))
+            assertFalse(temp.resolve("failed-update-version.txt").exists());assertEquals("9.9.9",ActivationGuard(temp).read()!!.to,"journal kept so attempts stay bounded")
+            agent.requestUpdate(true);verify(service,timeout(3000).atLeastOnce()).phase("WAITING")
+            assertFalse(pausing(),"transfers stay open while nothing can apply the update")
+            assertFalse(agent.restartForUpdate());assertFalse(pausing());verify(service,never()).phase("RESTARTING")
+            agent.supervisorAlive={true}
+            confirm.invoke(agent)
+            assertEquals("APPLY_WHEN_SAFE",UpdateCoordinator(temp).current(UpdateComponents.RUNNER_CONTROL)!!.waitReason)
+        }finally{agent.shutdownGracefully()}
+    }
     @Test fun `activation uses staged manifest version rather than failed concurrent selection telemetry`() {
         val service=mock(RunnerUpdater::class.java);`when`(service.pending()).thenReturn(true)
         `when`(service.status()).thenReturn(RunnerUpdateStatus("FAILED","0.7.0-beta.3"))

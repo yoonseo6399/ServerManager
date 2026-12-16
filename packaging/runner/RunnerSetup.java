@@ -254,7 +254,9 @@ public final class RunnerSetup {
                       $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
                       $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
                       $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-                      Register-ScheduledTask -TaskName $env:SM_SETUP_TASK -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+                      # Defaults would stop the long-lived supervisor after 72 hours or on battery, orphaning its runner child.
+                      $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+                      Register-ScheduledTask -TaskName $env:SM_SETUP_TASK -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
                     }
                     exit 0
                     """;
