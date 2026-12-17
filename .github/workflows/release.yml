@@ -16,7 +16,48 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  windows-runtime-upgrade:
+    name: Native Windows Fabric 26.3 update fixture
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Record the actual Java 25 runtime
+        shell: pwsh
+        run: |
+          $java25 = Join-Path $env:JAVA_HOME 'bin\java.exe'
+          if (-not (Test-Path -LiteralPath $java25 -PathType Leaf)) { throw 'Java 25 executable not found' }
+          & $java25 -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "PLAY_REAL_JAVA25=$java25" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare pinned official YouTube dependencies
+        run: python scripts/prepare-youtube-source.py
+      - name: Verify official installer and protected data through RunnerWorkspace
+        shell: pwsh
+        env:
+          RUN_PLAYGROUND_OFFICIAL_TEST: 'true'
+          PLAY_EXPECT: COMPLETE
+        run: |
+          ./gradlew.bat test --tests local.servermanager.PlaygroundOfficialReproTest --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$report = Get-Content -Raw -LiteralPath 'build/test-results/test/TEST-local.servermanager.PlaygroundOfficialReproTest.xml'
+          if ($report.testsuite.tests -ne '1' -or $report.testsuite.skipped -ne '0' -or $report.testsuite.failures -ne '0' -or $report.testsuite.errors -ne '0') {
+            throw 'The native runtime update test did not run successfully'
+          }
+          $report.testsuite.'system-out'
   release:
+    needs: windows-runtime-upgrade
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
