@@ -49,7 +49,7 @@ jobs:
           RUN_PLAYGROUND_OFFICIAL_TEST: 'true'
           PLAY_EXPECT: COMPLETE
         run: |
-          ./gradlew.bat test --tests local.servermanager.PlaygroundOfficialReproTest --no-daemon
+          bash ./gradlew test --tests local.servermanager.PlaygroundOfficialReproTest --no-daemon
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [xml]$report = Get-Content -Raw -LiteralPath 'build/test-results/test/TEST-local.servermanager.PlaygroundOfficialReproTest.xml'
           if ($report.testsuite.tests -ne '1' -or $report.testsuite.skipped -ne '0' -or $report.testsuite.failures -ne '0' -or $report.testsuite.errors -ne '0') {
