@@ -62,7 +62,8 @@ class JavaRuntimes(
      * Java that satisfies [required] — closest to what the server was built for.
      */
     fun select(required:Int,requested:String?):JavaRuntime {
-        val all=list()
+        var all=list()
+        if(requested==null && all.none {it.major>=required})all=list(refresh=true) // Java installed after the last scan (up to 5 min cached) must not need a runner restart
         if(requested!=null) {
             val wanted=canonical(Path.of(requested))?.toString() ?: requested
             val chosen=all.firstOrNull {it.path==wanted} ?: list(refresh=true).firstOrNull {it.path==wanted}
@@ -74,6 +75,9 @@ class JavaRuntimes(
         return all.filter {it.major>=required}.minByOrNull {it.major}
             ?: error("이 서버는 Java $required 이상이 필요하지만 실행기 컴퓨터에서 찾지 못했습니다 (발견: ${all.joinToString {"Java ${it.major}"}.ifEmpty {"없음"}}). Java $required 를 설치한 뒤 다시 시작하세요")
     }
+
+    /** Java for installing a new server: the official target's required Java, chosen exactly like game start. */
+    fun forInstall(catalog:LauncherCatalog,instance:Instance):JavaRuntime=select(catalog.requiredJava(instance.minecraft),instance.runnerJava)
 
     companion object {
         private fun canonical(path:Path):Path? = runCatching {path.toRealPath()}.getOrNull()?.takeIf {it.isRegularFile() && it.isExecutable()}

@@ -9,14 +9,17 @@ import kotlin.io.path.*
 data class WorkspaceRequest(val op:String,val config:Instance,val path:String="",val to:String="",val offset:Long=0,val data:String?=null,val revision:String?=null,val uploadId:String?=null,@get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val mutationToken:String?=null)
 
 /** All paths are resolved against a locally granted folder, never a path supplied by the manager. */
-class RunnerWorkspace(private val base:Path,private val history:Path,private val logDirectory:Path=base.parent,private val beforeMutation:(String?)->Unit={},private val stopped:()->Unit) {
+class RunnerWorkspace(private val base:Path,private val history:Path,private val logDirectory:Path=base.parent,private val beforeMutation:(String?)->Unit={},private val javaFor:(Instance,Int)->String={_,_->System.getProperty("java.home")+"/bin/java"},private val launcherDownloads:LauncherDownloads=LauncherDownloads(),private val catalogFetch:((String)->String)?=null,private val stopped:()->Unit) {
     companion object {const val CHUNK=64*1024;const val MAX=256L*1024*1024}
     private val mapper=jacksonObjectMapper()
     private val logSearch=LogSearch(logDirectory,base)
     private val runtimeUpdate=RuntimeUpdate(base,history.resolve("runtime-updates")){instance,stage,log->
-        val next=instance.copy(javaPath=System.getProperty("java.home")+"/bin/java")
+        val catalog=LauncherCatalog(logDirectory.resolve("runtime-catalogs"),catalogFetch ?: launcherDownloads::text)
+        // Same Java rule as game start: the official target's required Java. An explicit runner Java that is too old fails clearly instead of being replaced.
+        val required=catalog.requiredJava(instance.minecraft)
+        val next=instance.copy(javaPath=javaFor(instance,required))
         val settings=logDirectory.resolve("server-folder.properties");require(!Files.isSymbolicLink(settings));val pinned=if(settings.isRegularFile())java.util.Properties().apply {settings.inputStream().use {load(it)}}.getProperty("jar","") else ""
-        LauncherInstaller(LauncherCatalog(logDirectory.resolve("runtime-catalogs"))).install(next,stage,stage.resolve("installer.jar"),{args->
+        LauncherInstaller(catalog,launcherDownloads).install(next,stage,stage.resolve("installer.jar"),{args->
             val process=ProcessBuilder(args).directory(stage.toFile()).redirectErrorStream(true).start()
             process.inputStream.bufferedReader().useLines {lines->lines.forEach(log)};process.waitFor()
         },log)

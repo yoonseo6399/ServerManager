@@ -73,7 +73,7 @@ object Launchers {
     }
 }
 
-class LauncherDownloads {
+open class LauncherDownloads {
     private val http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build()
     companion object {
         val hosts=setOf("piston-meta.mojang.com","piston-data.mojang.com","launchermeta.mojang.com","launcher.mojang.com","meta.fabricmc.net","maven.fabricmc.net","maven.neoforged.net","maven.minecraftforge.net","fill.papermc.io","fill-data.papermc.io")
@@ -88,8 +88,8 @@ class LauncherDownloads {
         }
         error("런처 다운로드 리디렉션이 너무 많습니다")
     }
-    fun text(url:String):String=response(url).body().use { val b=it.readNBytes(8*1024*1024+1);require(b.size<=8*1024*1024);b.toString(Charsets.UTF_8) }
-    fun file(url:String,target:Path,algorithm:String,expected:String,size:Long?=null) {
+    open fun text(url:String):String=response(url).body().use { val b=it.readNBytes(8*1024*1024+1);require(b.size<=8*1024*1024);b.toString(Charsets.UTF_8) }
+    open fun file(url:String,target:Path,algorithm:String,expected:String,size:Long?=null) {
         require(expected.matches(Regex(if(algorithm=="SHA-256") "[a-fA-F0-9]{64}" else "[a-fA-F0-9]{40}"))) { "공식 다운로드 해시가 없습니다" }
         val tmp=Files.createTempFile(target.parent,".launcher-",".part")
         try {
@@ -155,6 +155,8 @@ class LauncherCatalog(private val directory:Path,private val fetch:(String)->Str
             }
         }
     }
+    /** Java major the official metadata of [version] asks for; the same value [LauncherInstaller] verifies and records. */
+    fun requiredJava(version:String):Int=minecraftMetadata(version).path("javaVersion").path("majorVersion").asInt(17)
     fun minecraftMetadata(version:String):JsonNode {
         val entry=json(MINECRAFT).path("versions").firstOrNull { it.path("id").asText()==version && it.path("type").asText()=="release" } ?: error("공식 Minecraft 버전이 아닙니다")
         return json(entry.path("url").asText()).also { require(it.path("id").asText()==version && it.path("downloads").has("server")) }
@@ -166,7 +168,7 @@ class LauncherInstaller(private val catalog:LauncherCatalog,private val download
         Launchers.validate(i.loader,i.minecraft,i.loaderVersion)
         require(i.loaderVersion in catalog.versions(i.loader,i.minecraft).versions) { "선택한 Minecraft와 런처 조합이 공식 목록에 없습니다" }
         val metadata=catalog.minecraftMetadata(i.minecraft)
-        val requiredJava=metadata.path("javaVersion").path("majorVersion").asInt(17)
+        val requiredJava=catalog.requiredJava(i.minecraft)
         Launchers.verifyJava(i.javaPath,requiredJava)
         log("${i.loader} ${i.loaderVersion} · Minecraft ${i.minecraft} · Java ${requiredJava}+ 설치")
         when(i.loader) {

@@ -749,7 +749,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             check(previous?.busy()!=true)
             RunnerWorkspace(directory,if(folders.custom(id))directory.resolveSibling(".servermanager-files-$id") else instanceRoot(id).resolve("file-history"),instanceRoot(id),beforeMutation={token->
                 atomicText(localEdits(id),token ?: UUID.randomUUID().toString())
-            }) {check(!updatePauseRequested) {"업데이트 적용 중입니다"}}
+            },javaFor={instance,required->javaRuntimes.select(required,instance.runnerJava).path}) {check(!updatePauseRequested) {"업데이트 적용 중입니다"}}
         }
     }!!
     /** Ollama runs on this computer only; the manager never gets a way to choose the endpoint or a model tag. */
@@ -821,8 +821,9 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             val base=serverDir(id).also {it.createDirectories()};check(!base.resolve("world").exists()) {"월드가 있는 폴더에는 새로 설치하지 않습니다"}
             val props=base.resolve("server.properties");if(!props.exists())props.writeText("server-ip=127.0.0.1\nserver-port=${instance.port}\nenable-query=false\n")
             base.resolve("eula.txt").writeText("eula=true\n")
-            val installer=LauncherInstaller(LauncherCatalog(home.resolve("launcher-catalogs")))
-            val installJava=instance.runnerJava?.let {javaRuntimes.select(8,it).path} ?: javaBin()
+            val catalog=LauncherCatalog(home.resolve("launcher-catalogs"))
+            val installer=LauncherInstaller(catalog)
+            val installJava=javaRuntimes.forInstall(catalog,instance).path
             installer.install(instance.copy(javaPath=installJava),base,instanceRoot(id).resolve("installer.jar"),{args->
                 val process=ProcessBuilder(args).directory(base.toFile()).redirectErrorStream(true).start();installationProcesses[id]=process
                 try {process.inputStream.bufferedReader().useLines {lines->lines.forEach {line->send(RunnerMessage("log",id,"output",version(),line.take(4096)))}};process.waitFor()}
