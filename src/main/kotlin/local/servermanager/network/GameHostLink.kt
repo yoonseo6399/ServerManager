@@ -159,8 +159,7 @@ object GameHostMain {
         val builder=if(mac) {
             // nohup only ignores SIGHUP; launchd can still terminate a controller's entire process group.
             // A separately submitted job gives the host its own process group and lifetime.
-            val endpoint=GameHostClient.readEndpoint(home)
-            if(endpoint!=null && ProcessHandle.of(endpoint.pid).map {it.isAlive}.orElse(false))return false
+            if(HostLifecycle.endpointHostMayBeAlive(home))return false
             if(HostLifecycle.liveGames(home).isNotEmpty())return false
             val label=launchLabel(home)
             val removed=ProcessBuilder("/bin/launchctl","remove",label).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
@@ -205,7 +204,7 @@ class HostedLocalGamesService(private val manager:ServerManager) {
         val java=Path.of(System.getProperty("java.home"),"bin",if(windows)"java.exe" else "java").toString()
         val hosted=HostedGames(home,"desktop-manager",{GameHostMain.spawnDetached(home,java,jar,windows)})
         if(hosted.connection()==null){
-            check(HostLifecycle.liveGames(home).isEmpty() && GameHostClient.readEndpoint(home)?.let {ProcessHandle.of(it.pid).map {p->p.isAlive}.orElse(false)}!=true) {"실행 중인 게임의 상주 서비스에 재접속하지 못했습니다. 새 버전 시작을 중단합니다."}
+            check(HostLifecycle.liveGames(home).isEmpty() && !HostLifecycle.endpointHostMayBeAlive(home)) {"실행 중인 게임의 상주 서비스에 재접속하지 못했습니다. 새 버전 시작을 중단합니다."}
             modeState=store.fallback("상주 서비스를 시작하지 못해 이전 방식으로 실행합니다: ${hosted.lastError}")
             logger.warn("Game host unavailable: {}",hosted.lastError);return
         }
@@ -219,6 +218,18 @@ class HostedLocalGamesService(private val manager:ServerManager) {
 /** Safe replacement of the resident host itself: only when it owns no live game, never by guessing. */
 object HostLifecycle {
     private val mapper=jacksonObjectMapper()
+    /**
+     * Whether the process named by host/endpoint.json may still be that host. Only a proven PID reuse (the endpoint recorded
+     * its start time, the OS reports one, and they differ) counts as gone; an endpoint without a start time or a process
+     * whose start time the OS will not report stays possibly-alive and protected.
+     */
+    fun endpointHostMayBeAlive(home:Path):Boolean {
+        val endpoint=GameHostClient.readEndpoint(home) ?: return false
+        val handle=ProcessHandle.of(endpoint.pid).orElse(null)
+        return possiblySameProcess(handle?.isAlive==true,endpoint.startMillis,handle?.info()?.startInstant()?.map {it.toEpochMilli()}?.orElse(null))
+    }
+    internal fun possiblySameProcess(alive:Boolean,recordedStart:Long,actualStart:Long?):Boolean =
+        alive && (recordedStart<=0 || actualStart==null || actualStart==recordedStart)
     private data class StateRow(val id:String,val pid:Long,val startMillis:Long,val exitCode:Int?=null,val exitAcked:Boolean=false)
     private data class StateFile(val instances:List<StateRow> =emptyList())
     /** Live games recorded by the host, verified by PID and start time so a recycled PID is never mistaken for a game. */
@@ -301,7 +312,7 @@ object HostLifecycle {
             }
         } catch(e:java.io.IOException) {
             // Endpoint file without a listening host: stale, nothing to protect unless a game process is recorded alive.
-            if(liveGames(home).isEmpty() && GameHostClient.readEndpoint(home)?.let {ProcessHandle.of(it.pid).map {p->p.isAlive}.orElse(false)}!=true)Preflight(true,"STALE_ENDPOINT") else Preflight(false,"HOST_UNREACHABLE_WITH_LIVE_GAME","기존 상주 서비스의 유휴 상태를 확인하지 못했습니다")
+            if(liveGames(home).isEmpty() && !endpointHostMayBeAlive(home))Preflight(true,"STALE_ENDPOINT") else Preflight(false,"HOST_UNREACHABLE_WITH_LIVE_GAME","기존 상주 서비스의 유휴 상태를 확인하지 못했습니다")
         }
     }
 }

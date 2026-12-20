@@ -295,7 +295,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         val legacy=if(root.exists())root.listDirectoryEntries().filter {it.isDirectory() && it.name !in owned && orphanAlive(it.name)}.map {it.name} else emptyList()
         hostModeState=hostMode.evaluate(legacy)
         if(hostModeState.mode!="SERVICE"){candidate.close();return}
-        if(candidate.connection()==null){check(GameHostClient.readEndpoint(home)?.let {ProcessHandle.of(it.pid).map {p->p.isAlive}.orElse(false)}!=true) {"기존 상주 서비스와 통신하지 못해 제어 계층 시작을 중단합니다."};hostModeState=hostMode.fallback("상주 서비스를 시작하지 못해 이전 방식으로 실행합니다: ${candidate.lastError}");return}
+        if(candidate.connection()==null){check(!HostLifecycle.endpointHostMayBeAlive(home)) {"기존 상주 서비스와 통신하지 못해 제어 계층 시작을 중단합니다."};hostModeState=hostMode.fallback("상주 서비스를 시작하지 못해 이전 방식으로 실행합니다: ${candidate.lastError}");return}
         hosted=candidate
         candidate.onRelay {body->runCatching {send(mapper.readValue<RunnerMessage>(body))}}
         owned.forEach {id->
