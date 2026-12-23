@@ -1,8 +1,7 @@
-name: Signed macOS release
+name: Signed Edward manager-only candidate
 on:
   push:
-    tags: ['v*']
-    branches: ['ci/edward-beta54-signed']
+    branches: ['ci/edward-manager-beta57-signed']
   workflow_dispatch:
     inputs:
       skip_full_tests:
@@ -11,7 +10,7 @@ on:
         required: false
         default: false
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -73,7 +72,7 @@ jobs:
       - name: Validate release version
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$(cat VERSION)"; fi
-          if [[ "$GITHUB_REF" == refs/heads/ci/edward-beta54-signed ]]; then test "$(cat VERSION)" = 0.7.0-beta.54; fi
+          if [[ "$GITHUB_REF" == refs/heads/ci/edward-manager-beta57-signed ]]; then test "$(cat VERSION)" = 0.7.0-beta.57; fi
       - run: npm ci --prefix frontend && npm run build --prefix frontend
       - name: Prepare pinned official YouTube dependencies
         run: python3 scripts/prepare-youtube-source.py
@@ -99,42 +98,15 @@ jobs:
           python3 -c 'import os,base64,pathlib; pathlib.Path(os.environ["UPDATE_SIGNING_KEY_FILE"]).write_bytes(base64.b64decode(os.environ["UPDATE_SIGNING_KEY"],validate=True))'
           python3 scripts/prepare-release.py
           rm -f "$UPDATE_SIGNING_KEY_FILE"
-      - name: Create release tag after validated manual build
-        if: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/ci/edward-beta54-signed' }}
-        run: |
-          tag="v$(cat VERSION)"
-          existing="$(git ls-remote origin "refs/tags/$tag" | cut -f1)"
-          if [[ -n "$existing" ]]; then
-            test "$existing" = "$(git rev-parse HEAD)" || { echo "Refusing to replace an existing version tag"; exit 1; }
-          else
-            git tag "$tag"
-            git push origin "refs/tags/$tag"
-          fi
-          # checkout's GITHUB_TOKEN creates the tag without starting another push workflow.
-          # Manual skip_full_tests therefore remains the sole build for this release.
       - name: Retain signed Edward candidate without publishing a release
-        if: github.ref == 'refs/heads/ci/edward-beta54-signed'
+        if: github.ref == 'refs/heads/ci/edward-manager-beta57-signed'
         uses: actions/upload-artifact@v4
         with:
-          name: edward-beta54-signed
+          name: edward-manager-beta57-signed
           path: |
-            dist/ServerManager-Runner-UI-0.7.0-beta.54-windows-x64.zip
-            dist/ServerManager-Runner-0.7.0-beta.54-windows-x64.zip
-            dist/server-manager-0.7.0-beta.54.jar
+            dist/server-manager-0.7.0-beta.57.jar
             dist/update.properties
             dist/update.sig
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
-      - name: Publish immutable version assets
-        if: github.ref != 'refs/heads/ci/edward-beta54-signed'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version="$(cat VERSION)"
-          if gh release view "v$version" >/dev/null 2>&1; then echo "Release already published; preserving existing assets."; exit 0; fi
-          flags=()
-          if [[ "$version" == *-beta.* ]]; then flags+=(--prerelease --latest=false); fi
-          notes=(--notes "Signed automatic update, macOS manager installer, and separate CLI/UI Mac/Windows runners. See README and INSTALL.md for setup.")
-          if [[ -f "docs/releases/$version.md" ]]; then notes=(--notes-file "docs/releases/$version.md"); fi
-          gh release create "v$version" "dist/ServerManager-$version-universal.pkg" "dist/ServerManager-Runner-$version-mac-universal.zip" "dist/ServerManager-Runner-$version-windows-x64.zip" "dist/ServerManager-Runner-UI-$version-mac-universal.zip" "dist/ServerManager-Runner-UI-$version-windows-x64.zip" "dist/server-manager-$version.jar" dist/update.properties dist/update.sig dist/SHA256SUMS "${flags[@]}" --verify-tag --title "Server Manager $version" "${notes[@]}"
