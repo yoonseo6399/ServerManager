@@ -11,6 +11,8 @@ export SM_AGENT_E2E_JAR="$SM_AGENT_E2E_HOME/candidate.jar"
 cp "$PWD/build/libs/server-manager-$(cat VERSION).jar" "$SM_AGENT_E2E_JAR"
 keytool="${SM_AGENT_E2E_JAVA%/java}/keytool"
 "$keytool" -genkeypair -alias fixture -keyalg RSA -storetype PKCS12 -keystore "$SM_AGENT_E2E_HOME/tls.p12" -storepass fixture-only-password -keypass fixture-only-password -dname CN=localhost -ext SAN=dns:localhost -validity 2 >/dev/null 2>&1
+# PEM copy of the fixture certificate so Node-side TLS checks verify against it instead of disabling verification.
+"$keytool" -exportcert -rfc -alias fixture -keystore "$SM_AGENT_E2E_HOME/tls.p12" -storepass fixture-only-password -file "$SM_AGENT_E2E_HOME/tls.pem" >/dev/null 2>&1
 "$keytool" -importkeystore -srckeystore "${SM_AGENT_E2E_JAVA%/bin/java}/lib/security/cacerts" -srcstorepass changeit -destkeystore "$SM_AGENT_E2E_HOME/tls.p12" -deststorepass fixture-only-password -deststoretype PKCS12 -noprompt >/dev/null 2>&1
 cat >"$SM_AGENT_E2E_HOME/test.properties" <<EOF
 spring.config.import=

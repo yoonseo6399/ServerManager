@@ -28,6 +28,7 @@ object AgentCli {
         Usage: sm-agent [--url URL] [--token-file PATH | --token-stdin] <command>
 
           whoami                          Show this credential's scopes, allow-lists and expiry
+                                          (expiresAt=null and noExpiry=true for a no-expiry token)
           runners list                    Allow-listed runners: online, version, last heartbeat,
                                           assigned server states, relay link states (scope runners:read)
           runners status <id>             One runner from the same list (exit 5 if not visible)
@@ -42,11 +43,12 @@ object AgentCli {
 
         Environment: SM_AGENT_URL (default http://127.0.0.1:8787), SM_AGENT_TOKEN_FILE.
         The token file must be readable only by you (chmod 600). Tokens are never accepted as arguments.
+        A file saved with the web UI's "파일로 저장" button works as-is after: chmod 600 <file>.
         Exit codes: 0 ok, 2 usage, 3 auth (invalid/expired/revoked), 4 forbidden (scope/allow-list),
                     5 not found, 6 invalid request or failed plan, 7 unavailable, 8 rate limited, 1 other.
     """.trimIndent()
 
-    fun run(args:Array<String>,env:Map<String,String> = System.getenv(),stdin:()->String={System.`in`.bufferedReader().readLine() ?: ""},out:(String)->Unit={println(it)}):Int {
+    fun run(args:Array<String>,env:Map<String,String> = System.getenv(),stdin:()->String={System.`in`.bufferedReader().readLine() ?: ""},out:(String)->Unit={ System.out.write((it+"\n").toByteArray(Charsets.UTF_8)); System.out.flush() }):Int {
         return try {
             val parsed=parse(args.toList())
             if(parsed.command.isEmpty() || parsed.command.first() in setOf("help","--help","-h")) {out(mapper.writeValueAsString(mapOf("ok" to true,"usage" to usage)));return OK}
@@ -94,7 +96,7 @@ object AgentCli {
         if(Files.isSymbolicLink(path) || !Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))throw CliError(USAGE,"token_file","토큰 파일이 없거나 일반 파일이 아닙니다")
         val perms=runCatching {Files.getPosixFilePermissions(path,LinkOption.NOFOLLOW_LINKS)}.getOrNull()
         if(perms!=null && perms.any {it in setOf(PosixFilePermission.GROUP_READ,PosixFilePermission.GROUP_WRITE,PosixFilePermission.OTHERS_READ,PosixFilePermission.OTHERS_WRITE)})
-            throw CliError(USAGE,"token_file_permissions","토큰 파일 권한이 너무 넓습니다. chmod 600 으로 바꾸세요")
+            throw CliError(USAGE,"token_file_permissions","토큰 파일 권한이 너무 넓습니다. chmod 600 <토큰 파일> 로 바꾸세요")
         if(Files.size(path)>512)throw CliError(USAGE,"token_file","토큰 파일 형식이 잘못되었습니다")
         return Files.readString(path).trim()
     }

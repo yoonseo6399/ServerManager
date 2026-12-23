@@ -129,7 +129,7 @@ class AgentApi(private val manager:ServerManager,private val accounts:AuthStore,
 
     @GetMapping("/whoami") fun whoami(req:HttpServletRequest):Map<String,Any?> {
         val p=principal(req);val c=p.credential
-        return linkedMapOf("credentialId" to c.id,"name" to c.name,"scopes" to c.scopes,"expiresAt" to c.expiresAt,
+        return linkedMapOf("credentialId" to c.id,"name" to c.name,"scopes" to c.scopes,"expiresAt" to c.expiresAt,"noExpiry" to c.noExpiry,
             "instanceIds" to c.instanceIds.filter {instanceAllowed(p,it)},"runnerIds" to c.runnerIds.filter {runnerView(p,it)!=null},"readOnly" to true)
     }
     @GetMapping("/runners") fun runners(req:HttpServletRequest):List<Map<String,Any?>> {
@@ -163,7 +163,17 @@ class AgentApi(private val manager:ServerManager,private val accounts:AuthStore,
         val p=principal(req);scope(p,AgentScopes.INSTANCES_READ);requireInstance(p,id)
         val row=manager.view(id)
         return summary(p,row)+linkedMapOf("archiveImport" to (row["archiveImport"] as? ServerArchiveProgress)?.let {mapOf("phase" to it.phase,"files" to it.files,"totalFiles" to it.totalFiles)},
-            "diagnosticActive" to row["diagnosticActive"],"backgroundSync" to row["backgroundSync"],"eulaAccepted" to row["eulaAccepted"])
+            "diagnosticActive" to row["diagnosticActive"],"backgroundSync" to row["backgroundSync"],"eulaAccepted" to row["eulaAccepted"],
+            "fileTransfer" to transfer(row["fileTransfer"]),"folderImport" to transfer(row["folderImport"]))
+    }
+    /**
+     * Read-only summary of the existing runner file-transfer/folder-import progress already shown in the web UI (same
+     * instances:read scope and allow-list). The free-text failure message goes through the log redactor; no paths or routes.
+     */
+    private fun transfer(value:Any?):Map<String,Any?>? {
+        val t=value as? FolderImportProgress ?: return null
+        return linkedMapOf("phase" to t.phase,"direction" to t.direction,"step" to AgentLogRedactor.line(t.step).take(200),"stepNo" to t.stepNo,"stepTotal" to t.stepTotal,
+            "files" to t.files,"totalFiles" to t.totalFiles,"bytes" to t.bytes,"totalBytes" to t.totalBytes,"message" to t.message.takeIf {it.isNotBlank()}?.let(AgentLogRedactor::line))
     }
     @GetMapping("/instances/{id}/logs") fun logs(@PathVariable id:String,@RequestParam(defaultValue="100") limit:Int,@RequestParam(required=false) after:Long?,req:HttpServletRequest):Map<String,Any?> {
         val p=principal(req);scope(p,AgentScopes.LOGS_READ);requireInstance(p,id)
@@ -231,13 +241,16 @@ class AgentApiErrors {
 
 data class AgentRevokeAll(val confirm:Boolean=false)
 
-/** Owner-only (via the admin path rule). Issuing needs a passkey check within 5 minutes; revoking never does. */
+/**
+ * Owner-only (via the admin path rule). Issuing needs a passkey check within 5 minutes; revoking never does.
+ * The token appears only in the issuing response (no-store); there is no endpoint that returns it again.
+ */
 @RestController
 @RequestMapping("/api/admin/agent-credentials")
 class AgentCredentialAdminApi(private val store:AgentCredentialStore,private val settings:AgentApiSettings,private val accounts:AuthStore,private val manager:ServerManager,private val runners:RunnerRegistry,private val audit:AuditLog) {
     private fun owner(auth:org.springframework.security.core.Authentication)=accounts.account(auth.name)?.takeIf {it.owner && it.enabled} ?: throw org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"소유자만 사용할 수 있습니다")
     private fun <T> noStore(value:T)=ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(value)
-    @GetMapping fun list(auth:org.springframework.security.core.Authentication)=owner(auth).let {noStore(mapOf("enabled" to settings.enabled,"scopes" to AgentScopes.all.sorted(),"credentials" to store.list()))}
+    @GetMapping fun list(auth:org.springframework.security.core.Authentication)=owner(auth).let {noStore(mapOf("enabled" to settings.enabled,"scopes" to AgentScopes.all.sorted(),"noExpiryScopes" to AgentScopes.noExpiryAllowed.sorted(),"credentials" to store.list()))}
     @PostMapping fun issue(@RequestBody body:AgentCredentialRequest,auth:org.springframework.security.core.Authentication,req:HttpServletRequest):ResponseEntity<Map<String,Any?>> {
         val owner=owner(auth)
         if(!settings.enabled)throw org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,"에이전트 API가 꺼져 있습니다 (SERVER_MANAGER_AGENT_API_ENABLED)")
@@ -245,8 +258,8 @@ class AgentCredentialAdminApi(private val store:AgentCredentialStore,private val
         if(System.currentTimeMillis()-verified>5*60*1000)throw org.springframework.web.server.ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED,"에이전트 자격 증명 발급 전에 패스키로 다시 인증하세요")
         val (view,token)=store.issue(owner,body,{id->runCatching {manager.instance(id)}.isSuccess && accounts.allowed(owner.id,id,false)},
             {id->runners.active(id)!=null && runners.views(owner.id).any {it.id==id}})
-        audit.append(owner.id,"agent credential issued ${view.id} scopes=${view.scopes.joinToString(",")} instances=${view.instanceIds.size} runners=${view.runnerIds.size} expires=${view.expiresAt}",200,req.getAttribute("sm.client")?.toString() ?: "web")
-        return noStore(mapOf("credential" to view,"token" to token,"notice" to "이 토큰은 지금 한 번만 표시됩니다. 에이전트 컴퓨터의 권한 600 파일에 저장하세요"))
+        audit.append(owner.id,"agent credential issued ${view.id} scopes=${view.scopes.joinToString(",")} instances=${view.instanceIds.size} runners=${view.runnerIds.size} expires=${view.expiresAt ?: "never"}",200,req.getAttribute("sm.client")?.toString() ?: "web")
+        return noStore(mapOf("credential" to view,"token" to token,"notice" to "이 토큰은 지금 한 번만 표시됩니다. 에이전트 컴퓨터의 권한 600 파일에 저장하세요"+(if(view.noExpiry)". 만료되지 않으므로 필요 없어지면 반드시 폐기하세요" else "")))
     }
     @DeleteMapping("/{id}") fun revoke(@PathVariable id:String,auth:org.springframework.security.core.Authentication,req:HttpServletRequest):Map<String,Any> {
         val owner=owner(auth)
