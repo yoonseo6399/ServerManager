@@ -48,7 +48,7 @@ jobs:
           RUN_PLAYGROUND_OFFICIAL_TEST: 'true'
           PLAY_EXPECT: COMPLETE
         run: |
-          bash ./gradlew test --tests local.servermanager.PlaygroundOfficialReproTest --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2
+          bash ./gradlew test --tests local.servermanager.PlaygroundOfficialReproTest --no-daemon '-Dorg.gradle.jvmargs=-Xmx1536m' '-Pkotlin.compiler.execution.strategy=in-process' --max-workers=2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [xml]$report = Get-Content -Raw -LiteralPath 'build/test-results/test/TEST-local.servermanager.PlaygroundOfficialReproTest.xml'
           if ($report.testsuite.tests -ne '1' -or $report.testsuite.skipped -ne '0' -or $report.testsuite.failures -ne '0' -or $report.testsuite.errors -ne '0') {
@@ -58,7 +58,7 @@ jobs:
       - name: Verify disabled-sync stop recovery and durable acknowledgement on native Windows
         shell: pwsh
         run: |
-          bash ./gradlew test --tests "*LiveRunnerOperationsTest.*OFF*" --tests "*LiveRunnerOperationsTest.*local stop*" --tests "*LiveRunnerOperationsTest.*local exit*" --tests "*LiveRunnerOperationsTest.*sync enabled*" --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2
+          bash ./gradlew test --tests "*LiveRunnerOperationsTest.*OFF*" --tests "*LiveRunnerOperationsTest.*local stop*" --tests "*LiveRunnerOperationsTest.*local exit*" --tests "*LiveRunnerOperationsTest.*sync enabled*" --no-daemon '-Dorg.gradle.jvmargs=-Xmx1536m' '-Pkotlin.compiler.execution.strategy=in-process' --max-workers=2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [xml]$report = Get-Content -Raw -LiteralPath 'build/test-results/test/TEST-local.servermanager.LiveRunnerOperationsTest.xml'
           if ($report.testsuite.tests -lt '6' -or $report.testsuite.skipped -ne '0' -or $report.testsuite.failures -ne '0' -or $report.testsuite.errors -ne '0') {
