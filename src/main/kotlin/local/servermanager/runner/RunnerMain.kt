@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
@@ -363,7 +364,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             reportFolders()
             home.resolve("instances").takeIf {it.exists()}?.listDirectoryEntries()?.forEach {dir->dir.resolve("install-result.json").takeIf {it.exists()}?.let {file->runCatching {send(mapper.readValue<RunnerMessage>(file.readText()))}}}
             processes.forEach { (id,process) -> report(id,process) }
-            if(sessionToken!=null) home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { dirs -> dirs.filter { it.isDirectory() && (it.resolve("dirty").exists() && processes[it.fileName.toString()]?.isAlive!=true || snapshots(it.fileName.toString()).list().isNotEmpty()) }.forEach { dir ->
+            if(sessionToken!=null) home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { dirs -> dirs.filter { it.isDirectory() && ((it.resolve("dirty").exists() || it.resolve("local-stop.ack-pending.json").exists()) && processes[it.fileName.toString()]?.isAlive!=true || snapshots(it.fileName.toString()).list().isNotEmpty()) }.forEach { dir ->
                 val id=dir.fileName.toString()
                 configs[id] ?: runCatching { mapper.readValue<Instance>(dir.resolve("instance.json").readText()) }.getOrNull()?.let { configs[id]=it }
                 if(configs[id]!=null) {
@@ -587,7 +588,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         processes.entries.filter {it.value !is HostedProcess}.forEach { stop(it.key) }
         processes.values.filter {it !is HostedProcess}.forEach { runCatching { it.waitFor() } }
         installationProcesses.values.forEach {runCatching {it.waitFor()}}
-        if(!updatePauseRequested)home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { paths -> paths.filter { it.resolve("dirty").exists() || it.resolve("stopped-snapshots").takeIf {p->p.exists()}?.listDirectoryEntries()?.any {p->StoppedSnapshots.valid(p.name)}==true }.forEach { dir -> uploadStopped(dir.fileName.toString()) } } }
+        if(!updatePauseRequested)home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { paths -> paths.filter { it.resolve("dirty").exists() || it.resolve("local-stop.ack-pending.json").exists() || it.resolve("stopped-snapshots").takeIf {p->p.exists()}?.listDirectoryEntries()?.any {p->StoppedSnapshots.valid(p.name)}==true }.forEach { dir -> uploadStopped(dir.fileName.toString()) } } }
         supportSsh.close();tcpRelay?.close();directRelay.close();sable.close();editPublisher.close();workers.shutdown()
     }
     override fun onOpen(webSocket:WebSocket) { directRelay.controlEvent("manager_socket_opened",emptyMap());connection.set(webSocket);webSocket.request(1) }
@@ -855,6 +856,14 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             check(workspaces[id]?.busy()!=true){"서버 파일·버전 변경이 진행 중입니다"}
             check(active==null) { "다른 서버 세션이 이미 실행 중입니다" }
             check(!dirty(id).exists()) { "종료 복사본을 준비 중입니다. 잠시 후 다시 시작하세요" }
+            val priorConfirmation=instanceRoot(id).resolve("local-stop.ack-pending.json")
+            if(priorConfirmation.exists(LinkOption.NOFOLLOW_LINKS)) {
+                require(priorConfirmation.isRegularFile(LinkOption.NOFOLLOW_LINKS) && priorConfirmation.fileSize()<=65536)
+                val prior=mapper.readValue<RunnerExitReport>(priorConfirmation.readText())
+                check(instance.runToken!=null && prior.runToken!=null && instance.runToken!=prior.runToken) {"이전 실행의 종료 확인을 마친 뒤 다시 시작하세요"}
+                // A fresh authenticated start with a different generation proves the prior manager commit.
+                priorConfirmation.deleteIfExists()
+            }
             check(!instanceRoot(id).resolve("folder-import.pending").exists() && (id !in uploading || snapshots(id).list().isNotEmpty())) { "최초 폴더 가져오기를 완료하세요" }
             configs[id]=instance
             val root=instanceRoot(id).also { it.createDirectories() }
@@ -1084,7 +1093,14 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         transferResponse(response,"종료 복사본 기능 확인 대기")
         return mapper.readTree(response.body()).path("stoppedSnapshotProtocol").asInt()>=1
     }
+    private fun storedConfig(id:String):Instance? = configs[id] ?:
+        runCatching {mapper.readValue<Instance>(instanceRoot(id).resolve("instance.json").readText())}.getOrNull()?.let {
+            configs.putIfAbsent(id,it) ?: it
+        }
     private fun uploadSnapshots(id:String) {
+        // Direct reconnect/edit-triggered uploads must respect the same explicit OFF policy.
+        val config=storedConfig(id) ?: return
+        if(config.fileSyncEnabled==false){finishLocalStop(id);return}
         if(sessionToken==null)return
         var reserved=false
         try {
@@ -1145,17 +1161,84 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             snapshots(id).list().firstOrNull()?.let {s->runCatching {http("POST","/api/runners/transfer/$id/snapshot-progress?generation=${s.ready.generation}",HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(FolderImportProgress("RETRYING",message=e.message.orEmpty().take(300)))),"application/json")}}
         }finally{if(reserved)uploading.remove(id)}
     }
+    private fun finishLocalStop(id:String) {
+        if(sessionToken==null || !reserveUpload(id))return
+        synchronized(operationLocks.computeIfAbsent(id){Any()}) {try {
+            val config=configs[id] ?: return
+            if(config.fileSyncEnabled!=false || processes[id]!=null || orphanAlive(id) ||
+                id in preparing || installationProcesses[id]!=null || workspaces[id]?.busy()==true)return
+            val root=instanceRoot(id);val queue=root.resolve("stopped-snapshots");val confirmation=root.resolve("local-stop.ack-pending.json")
+            check(!root.resolve("upload.pending").exists(LinkOption.NOFOLLOW_LINKS) &&
+                !root.resolve("folder-import.pending").exists(LinkOption.NOFOLLOW_LINKS)) {"이전 인계를 먼저 완료하세요"}
+            val hasCopies=if(queue.exists(LinkOption.NOFOLLOW_LINKS)) {
+                require(queue.isDirectory(LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(queue))
+                queue.listDirectoryEntries().isNotEmpty()
+            } else false
+            val archived=root.listDirectoryEntries("stopped-snapshots-preserved-*").isNotEmpty()
+            if(!hasCopies && !dirty(id).exists() && !confirmation.exists(LinkOption.NOFOLLOW_LINKS))return
+            val capability=http("GET","/api/runners/transfer/$id/capabilities")
+            if(capability.statusCode()!=404)transferResponse(capability,"동기화 OFF 상태 확인 대기")
+            val caps=if(capability.statusCode()==200)mapper.readTree(capability.body()) else mapper.createObjectNode()
+            val verified=caps.path("localStopProtocol").asInt()==1
+            if(verified)check(caps.path("fileSyncEnabled").asInt(-1)==0 && caps.path("localStopQueueSafe").asInt(-1)==1) {
+                "관리 서버의 동기화 OFF 및 기존 전송 없음 확인이 필요합니다. 원본과 복사본을 보존했습니다"
+            }
+            val exit=root.resolve("exit.json")
+            val useAcknowledgement=verified && config.runToken!=null
+            // Old managers have no authoritative OFF/queue preflight or exact stop acknowledgement.
+            // Never archive or release dirty in this case; existing snapshot-free legacy flow remains compatible.
+            if(hasCopies || archived || confirmation.exists(LinkOption.NOFOLLOW_LINKS))check(verified && (!dirty(id).exists() || useAcknowledgement)) {
+                "기존 종료 복사본을 보존하려면 관리 서버를 먼저 업데이트하세요"
+            }
+            if(dirty(id).exists() && useAcknowledgement)check(exit.isRegularFile(LinkOption.NOFOLLOW_LINKS) && exit.fileSize()<=65536) {"종료 보고 파일을 확인하세요"}
+            val report=if(confirmation.exists(LinkOption.NOFOLLOW_LINKS)) {
+                require(confirmation.isRegularFile(LinkOption.NOFOLLOW_LINKS) && confirmation.fileSize()<=65536)
+                mapper.readValue<RunnerExitReport>(confirmation.readText()).also {
+                    check(verified && config.runToken!=null && it.runToken==config.runToken) {"이전 실행의 종료 확인을 먼저 마치세요"}
+                }
+            } else if(dirty(id).exists() && useAcknowledgement)mapper.readValue<RunnerExitReport>(exit.readText()).copy(runToken=config.runToken) else null
+            if(hasCopies) {
+                val preserved=snapshots(id).preserveForSyncOff()
+                if(preserved!=null)send(RunnerMessage("log",id,"warn",version(),"동기화 OFF · 기존 종료 복사본을 별도 보존 폴더에 유지했습니다 ("+preserved.parent.name+")"))
+            }
+            if(report!=null) {
+                val body=mapper.writeValueAsBytes(report)
+                if(dirty(id).exists()) {
+                    // Stage 1 reconciles missed state frames and retains the manager lease until stage 2.
+                    runCatching {http("POST","/api/runners/transfer/$id/exit",HttpRequest.BodyPublishers.ofByteArray(body),"application/json")}
+                    val ack=http("POST","/api/runners/transfer/$id/local-stop-ready",HttpRequest.BodyPublishers.ofByteArray(body),"application/json")
+                    transferResponse(ack,"동기화 OFF 종료 접수 대기")
+                    check(mapper.readTree(ack.body()).path("ok").asBoolean()) {"종료 접수 응답을 확인하세요"}
+                    // Recovery after a crash between local dirty release and final HTTP confirmation.
+                    atomicText(confirmation,mapper.writeValueAsString(report))
+                    dirty(id).deleteIfExists()
+                }
+                val done=http("POST","/api/runners/transfer/$id/local-stop-confirmed",HttpRequest.BodyPublishers.ofByteArray(body),"application/json")
+                transferResponse(done,"동기화 OFF 종료 확인 대기")
+                check(mapper.readTree(done.body()).path("ok").asBoolean()) {"종료 확인 응답을 확인하세요"}
+                confirmation.deleteIfExists()
+            } else if(dirty(id).exists()) {
+                exit.takeIf {it.exists()}?.let {transferResponse(sendExitReport(id,it.readText()),"서버 종료 보고 대기")}
+                dirty(id).deleteIfExists()
+                send(RunnerMessage("state",id,"STOPPED",version(),"동기화 OFF · 원본 파일은 현재 실행기에 있습니다"))
+            }
+        } catch(e:Exception) {
+            val message=e.message.orEmpty().take(300)
+            if(dirty(id).exists()){
+                send(RunnerMessage("file-progress",id,detail=mapper.writeValueAsString(FolderImportProgress("FAILED",message=message))))
+                send(RunnerMessage("state",id,"SYNC_FAILED",version(),message))
+            }
+            send(RunnerMessage("log",id,"warn",version(),"동기화 OFF 종료 인계 대기: "+message))
+        } finally {uploading.remove(id)}}
+    }
     private fun uploadStopped(id:String) {
+        if(storedConfig(id)?.fileSyncEnabled==false){finishLocalStop(id);return}
         if(snapshots(id).list().isNotEmpty() || runCatching {backgroundEnabled(id)}.getOrDefault(false)){uploadSnapshots(id);return}
 
         if(!dirty(id).exists() || processes[id]!=null || orphanAlive(id) || sessionToken==null || !reserveUpload(id))return
         synchronized(operationLocks.computeIfAbsent(id){Any()}) { try {
             if(!dirty(id).exists() || processes[id]!=null || orphanAlive(id))return
-            if(configs[id]?.syncEnabled()==false) {
-                check(!instanceRoot(id).resolve("upload.pending").exists()) {"이전 인계를 먼저 완료하세요"}
-                instanceRoot(id).resolve("exit.json").takeIf {it.exists()}?.let {exit->transferResponse(sendExitReport(id,exit.readText()),"서버 종료 보고 대기")}
-                dirty(id).deleteIfExists();send(RunnerMessage("state",id,"STOPPED",version(),"동기화 OFF · 원본 파일은 현재 실행기에 있습니다"));return
-            }
+            check(configs[id]?.fileSyncEnabled!=false) {"동기화 OFF 상태를 다시 확인합니다"}
             val receipt=instanceRoot(id).resolve("upload.pending")
             if(receipt.exists()) {
                 val transfer=receipt.readText().trim();require(UUID.fromString(transfer).toString()==transfer)
@@ -1312,11 +1395,13 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     }
     private fun recoverStates() {
         home.resolve("instances").takeIf {it.exists()}?.listDirectoryEntries()?.filter {it.isDirectory() && it.resolve("stopped-snapshots").isDirectory()}?.forEach {dir->
-            if(snapshots(dir.name).list().isNotEmpty())workers.submit {uploadSnapshots(dir.name)}
+            val id=dir.name
+            configs[id] ?: runCatching {mapper.readValue<Instance>(dir.resolve("instance.json").readText())}.getOrNull()?.let {configs[id]=it}
+            if(configs[id]!=null && (configs[id]?.fileSyncEnabled==false || snapshots(id).list().isNotEmpty()))workers.submit {uploadStopped(id)}
         }
 
         processes.forEach { (id,process)->report(id,process) }
-        home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { dirs -> dirs.filter { it.isDirectory() && (it.resolve("dirty").exists() && processes[it.fileName.toString()]?.isAlive!=true || snapshots(it.fileName.toString()).list().isNotEmpty()) }.forEach { dir ->
+        home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { dirs -> dirs.filter { it.isDirectory() && ((it.resolve("dirty").exists() || it.resolve("local-stop.ack-pending.json").exists()) && processes[it.fileName.toString()]?.isAlive!=true || snapshots(it.fileName.toString()).list().isNotEmpty()) }.forEach { dir ->
             val id=dir.fileName.toString()
             if(orphanAlive(id))send(RunnerMessage("state",id,"UNKNOWN",version(),"실행기 재시작 전 Minecraft 프로세스가 계속 실행 중입니다"))
             else workers.submit { uploadStopped(id) }

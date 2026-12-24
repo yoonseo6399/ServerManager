@@ -1,7 +1,7 @@
-name: Signed Edward manager-only candidate
+name: Signed Edward manager handoff recovery candidate
 on:
   push:
-    branches: ['ci/edward-manager-beta57-signed']
+    branches: ['ci/edward-manager-beta58-handoff-signed']
   workflow_dispatch:
     inputs:
       skip_full_tests:
@@ -48,13 +48,22 @@ jobs:
           RUN_PLAYGROUND_OFFICIAL_TEST: 'true'
           PLAY_EXPECT: COMPLETE
         run: |
-          bash ./gradlew test --tests local.servermanager.PlaygroundOfficialReproTest --no-daemon
+          bash ./gradlew test --tests local.servermanager.PlaygroundOfficialReproTest --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [xml]$report = Get-Content -Raw -LiteralPath 'build/test-results/test/TEST-local.servermanager.PlaygroundOfficialReproTest.xml'
           if ($report.testsuite.tests -ne '1' -or $report.testsuite.skipped -ne '0' -or $report.testsuite.failures -ne '0' -or $report.testsuite.errors -ne '0') {
             throw 'The native runtime update test did not run successfully'
           }
           $report.testsuite.'system-out'
+      - name: Verify disabled-sync stop recovery and durable acknowledgement on native Windows
+        shell: pwsh
+        run: |
+          bash ./gradlew test --tests "*LiveRunnerOperationsTest.*OFF*" --tests "*LiveRunnerOperationsTest.*local stop*" --tests "*LiveRunnerOperationsTest.*local exit*" --tests "*LiveRunnerOperationsTest.*sync enabled*" --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$report = Get-Content -Raw -LiteralPath 'build/test-results/test/TEST-local.servermanager.LiveRunnerOperationsTest.xml'
+          if ($report.testsuite.tests -lt '6' -or $report.testsuite.skipped -ne '0' -or $report.testsuite.failures -ne '0' -or $report.testsuite.errors -ne '0') {
+            throw 'Disabled-sync stop recovery regression suite did not run successfully'
+          }
   release:
     needs: windows-runtime-upgrade
     runs-on: macos-15
@@ -71,14 +80,14 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Validate release version
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$(cat VERSION)"; fi
-          if [[ "$GITHUB_REF" == refs/heads/ci/edward-manager-beta57-signed ]]; then test "$(cat VERSION)" = 0.7.0-beta.57; fi
+          test "$GITHUB_REF" = refs/heads/ci/edward-manager-beta58-handoff-signed
+          test "$(cat VERSION)" = 0.7.0-beta.58
       - run: npm ci --prefix frontend && npm run build --prefix frontend
       - name: Prepare pinned official YouTube dependencies
         run: python3 scripts/prepare-youtube-source.py
       - name: Full backend suite
         if: ${{ !inputs.skip_full_tests }}
-        run: ./gradlew test --no-daemon
+        run: ./gradlew test --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2
       - name: Build release JAR
         run: ./gradlew bootJar --no-daemon
       - name: Verify runtime security and pinned supplier
@@ -99,12 +108,12 @@ jobs:
           python3 scripts/prepare-release.py
           rm -f "$UPDATE_SIGNING_KEY_FILE"
       - name: Retain signed Edward candidate without publishing a release
-        if: github.ref == 'refs/heads/ci/edward-manager-beta57-signed'
+        if: github.ref == 'refs/heads/ci/edward-manager-beta58-handoff-signed'
         uses: actions/upload-artifact@v4
         with:
-          name: edward-manager-beta57-signed
+          name: edward-manager-beta58-handoff-signed
           path: |
-            dist/server-manager-0.7.0-beta.57.jar
+            dist/server-manager-0.7.0-beta.58.jar
             dist/update.properties
             dist/update.sig
             dist/SHA256SUMS

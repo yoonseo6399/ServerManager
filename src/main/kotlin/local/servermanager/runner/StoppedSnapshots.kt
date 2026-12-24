@@ -52,5 +52,27 @@ class StoppedSnapshots(private val root:Path,private val availableSpace:(Path)->
             return StoppedSnapshot(ready,destination)
         } finally {if(stage.exists())stage.toFile().deleteRecursively()}
     }
+    /**
+     * Explicit OFF recovery only. Keep all ready and partial copies together on the same volume;
+     * never delete a copy, overwrite another archive or conceal an outstanding upload receipt.
+     * Caller holds the instance operation lock and has verified manager-side OFF/no pending transfer.
+     */
+    @Synchronized fun preserveForSyncOff():Path? {
+        if(!root.exists(LinkOption.NOFOLLOW_LINKS))return null
+        require(root.isDirectory(LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(root))
+        if(root.listDirectoryEntries().isEmpty())return null
+        list() // fail closed for malformed ready descriptors
+        for(entry in root.listDirectoryEntries()) {
+            require(entry.isDirectory(LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(entry))
+            check(!entry.resolve("upload.pending").exists(LinkOption.NOFOLLOW_LINKS)) {"기존 종료 복사본 전송 영수증을 먼저 확인하세요"}
+        }
+        // Reserve a fresh, empty directory; moving into its child cannot replace an earlier archive.
+        val archive=Files.createTempDirectory(root.parent,"stopped-snapshots-preserved-")
+        val destination=archive.resolve("stopped-snapshots")
+        check(!destination.exists(LinkOption.NOFOLLOW_LINKS))
+        // No fallback to copy/delete: interruption or insufficient space leaves the originals intact.
+        Files.move(root,destination,StandardCopyOption.ATOMIC_MOVE)
+        return destination
+    }
     @Synchronized fun remove(snapshot:StoppedSnapshot) {require(snapshot.path.parent==root && valid(snapshot.path.name));snapshot.path.toFile().deleteRecursively()}
 }

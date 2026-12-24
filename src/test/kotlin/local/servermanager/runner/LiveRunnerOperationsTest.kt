@@ -222,4 +222,199 @@ class LiveRunnerOperationsTest {
         }finally{field<MutableMap<String,Process>>(agent,"processes").clear();agent.shutdownGracefully();server.stop(0);transfer.close()}
     }
 
+    private fun offStop(manager:ServerManager,cfg:Instance):RunnerExitReport {
+        // Real production configuration + run lease generation, no mocked manager state transitions.
+        manager.setFileSync(cfg.id,false)
+        manager.start(cfg.id)
+        manager.remoteState(cfg.id,"runner","RUNNING")
+        manager.remoteState(cfg.id,"runner","SYNCING","종료 코드 0")
+        val report=RunnerExitReport(0,runToken=manager.root.resolve(cfg.id).resolve("remote-run").readText())
+        manager.remoteExited(cfg.id,"runner",report)
+        manager.remoteState(cfg.id,"runner","SYNC_FAILED","stale snapshot rejected")
+        return report
+    }
+    @Test fun `old runner OFF stop completion accepts only exact durable exit after sync failure`()=managerFixture {manager,cfg->
+        // setFileSync requires workspace support; fixture remote controller is otherwise unchanged.
+        val controller=mock(RemoteController::class.java)
+        `when`(controller.supportsWorkspace(cfg)).thenReturn(true)
+        `when`(controller.supportsLiveFiles(cfg.copy(fileSyncEnabled=false))).thenReturn(true)
+        manager.attachRemoteController(controller)
+        val report=offStop(manager,cfg);val base=manager.root.resolve(cfg.id)
+        assertFails {manager.remoteExited(cfg.id,"runner",report.copy(runToken="wrong-token"))}
+        manager.remoteWorkerReady(cfg.id,"wrong-runner")
+        assertEquals("SYNC_FAILED",manager.runtime(cfg.id).state);assertTrue(base.resolve("remote-lease").exists())
+        val saved=base.resolve("remote-exit.json");val text=saved.readText()
+        saved.writeText(mapper.writeValueAsString(report.copy(runToken="wrong-token")))
+        manager.remoteWorkerReady(cfg.id,"runner")
+        assertEquals("SYNC_FAILED",manager.runtime(cfg.id).state);assertTrue(base.resolve("remote-lease").exists())
+        saved.writeText(text)
+        manager.remoteWorkerReady(cfg.id,"runner")
+        assertEquals("STOPPED",manager.runtime(cfg.id).state);assertFalse(base.resolve("remote-lease").exists())
+        assertTrue(manager.runtime(cfg.id).remoteWorkerReady);assertTrue(manager.runtime(cfg.id).remoteCloudReady)
+    }
+    @Test fun `sync enabled failed state cannot use local-only completion`()=managerFixture {manager,cfg->
+        manager.start(cfg.id);val base=manager.root.resolve(cfg.id)
+        val report=RunnerExitReport(0,runToken=base.resolve("remote-run").readText())
+        manager.remoteExited(cfg.id,"runner",report);manager.remoteState(cfg.id,"runner","SYNC_FAILED")
+        assertFalse(manager.localStopQueueSafe(cfg.id,"runner"))
+        assertFails {manager.localStopReady(cfg.id,"runner",report)}
+        manager.remoteWorkerReady(cfg.id,"runner")
+        assertEquals("SYNC_FAILED",manager.runtime(cfg.id).state);assertTrue(base.resolve("remote-lease").exists())
+    }
+    @Test fun `local stop rejects pending accepted snapshots and wrong run without clearing lease`()=managerFixture {manager,cfg->
+        val controller=mock(RemoteController::class.java)
+        `when`(controller.supportsWorkspace(cfg)).thenReturn(true)
+        `when`(controller.supportsLiveFiles(cfg.copy(fileSyncEnabled=false))).thenReturn(true)
+        manager.attachRemoteController(controller)
+        val report=offStop(manager,cfg);val base=manager.root.resolve(cfg.id)
+        assertFails {manager.localStopReady(cfg.id,"other",report)}
+        assertFails {manager.localStopReady(cfg.id,"runner",report.copy(runToken="bad"))}
+        base.resolve("snapshot-sync.json").writeText(mapper.writeValueAsString(mapOf("runner" to "runner","pending" to listOf(generation(1)))))
+        assertFalse(manager.localStopQueueSafe(cfg.id,"runner"))
+        assertFails {manager.localStopReady(cfg.id,"runner",report)}
+        manager.remoteWorkerReady(cfg.id,"runner")
+        assertEquals("SYNC_FAILED",manager.runtime(cfg.id).state);assertTrue(base.resolve("remote-lease").exists())
+    }
+    @Test fun `real runner preserves OFF snapshot queue and waits for exact durable manager acknowledgement`()=managerFixture {manager,cfg->
+        val controller=mock(RemoteController::class.java)
+        `when`(controller.supportsWorkspace(cfg)).thenReturn(true)
+        `when`(controller.supportsLiveFiles(cfg.copy(fileSyncEnabled=false))).thenReturn(true)
+        manager.attachRemoteController(controller)
+        val report=offStop(manager,cfg)
+        val base=manager.root.resolve(cfg.id)
+        var advertiseProtocol=false;var advertiseOff=false;var failReady=true;var failConfirmed=true;var rejected=0;var readyCalls=0;var confirmCalls=0
+        val server=com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1",0),0)
+        server.createContext("/") {exchange->
+            var status=200
+            val op=exchange.requestURI.path.substringAfterLast('/')
+            val result:Any=try {when(op){
+                "capabilities" -> if(!advertiseProtocol)mapOf("exitReportProtocol" to 2) else mapOf("localStopProtocol" to 1,"fileSyncEnabled" to if(advertiseOff)0 else 1,
+                    "localStopQueueSafe" to if(manager.localStopQueueSafe(cfg.id,"runner"))1 else 0,"exitReportProtocol" to 2)
+                "exit" -> {manager.remoteExited(cfg.id,"runner",mapper.readValue(exchange.requestBody,RunnerExitReport::class.java));mapOf("ok" to true)}
+                "local-stop-ready" -> {readyCalls++;manager.localStopReady(cfg.id,"runner",mapper.readValue(exchange.requestBody,RunnerExitReport::class.java));if(failReady){failReady=false;status=500};mapOf("ok" to true)}
+                "local-stop-confirmed" -> {confirmCalls++;manager.localStopConfirmed(cfg.id,"runner",mapper.readValue(exchange.requestBody,RunnerExitReport::class.java));if(failConfirmed){failConfirmed=false;status=500};mapOf("ok" to true)}
+                else -> {rejected++;status=409;mapOf("error" to "unexpected upload")}
+            }}catch(e:Throwable){status=409;mapOf("error" to e.javaClass.simpleName)}
+            val bytes=mapper.writeValueAsBytes(result);exchange.sendResponseHeaders(status,bytes.size.toLong());exchange.responseBody.use {it.write(bytes)}
+        }
+        server.start();val home=temp.resolve("off-http-agent");val localRoot=home.resolve("instances/${cfg.id}").createDirectories()
+        val original=localRoot.resolve("server").createDirectory();val world=original.resolve("world.txt")
+        val store=StoppedSnapshots(localRoot.resolve("stopped-snapshots"),cloneEnabled=false)
+        world.writeText("old separate world copy")
+        val old=store.capture(original,null,null,"old-edit",editOnly=true)
+        world.writeText("actual stopped original")
+        val current=store.capture(original,report.runToken,report,null)
+        val partial=localRoot.resolve("stopped-snapshots/.capturing-old").createDirectory()
+        partial.resolve("partial.txt").writeText("partial")
+        localRoot.resolve("dirty").writeText("99999999|1")
+        localRoot.resolve("exit.json").writeText(mapper.writeValueAsString(report.copy(runToken=null)))
+        val identity=RunnerIdentity("http://127.0.0.1:${server.address.port}","runner","fixture","unused","MAC")
+        val agent=RunnerAgent(home,identity)
+        val localConfig=manager.instance(cfg.id).copy(runToken=report.runToken)
+        localRoot.resolve("instance.json").writeText(mapper.writeValueAsString(localConfig))
+        field<MutableMap<String,Instance>>(agent,"configs")[cfg.id]=localConfig
+        RunnerAgent::class.java.getDeclaredField("sessionToken").also {it.isAccessible=true}.set(agent,"session")
+        val upload=RunnerAgent::class.java.getDeclaredMethod("uploadStopped",String::class.java).also {it.isAccessible=true}
+        var oldClosed=false
+        try {
+            upload.invoke(agent,cfg.id)
+            assertEquals(2,store.list().size);assertTrue(localRoot.resolve("dirty").exists());assertEquals(0,readyCalls)
+            advertiseProtocol=true;upload.invoke(agent,cfg.id)
+            assertEquals(2,store.list().size);assertTrue(localRoot.resolve("dirty").exists());assertEquals(0,readyCalls)
+            advertiseOff=true
+            current.path.resolve("upload.pending").writeText("unconfirmed-receipt")
+            upload.invoke(agent,cfg.id)
+            assertEquals(2,store.list().size);assertEquals(0,readyCalls);assertTrue(localRoot.resolve("dirty").exists())
+            current.path.resolve("upload.pending").deleteExisting()
+            upload.invoke(agent,cfg.id)
+            assertEquals(1,readyCalls);assertTrue(localRoot.resolve("dirty").exists(),"Lost ACK must preserve dirty")
+            assertEquals("SYNC_FAILED",manager.runtime(cfg.id).state);assertTrue(base.resolve("remote-lease").exists())
+            assertFails {manager.start(cfg.id)} // Start cannot race a lost first acknowledgement.
+            manager.remoteWorkerReady(cfg.id,"runner") // Legacy frame cannot bypass stage 2.
+            assertTrue(base.resolve("remote-lease").exists())
+            val archive=localRoot.listDirectoryEntries("stopped-snapshots-preserved-*").single().resolve("stopped-snapshots")
+            assertEquals("old separate world copy",archive.resolve(old.path.name).resolve("server/world.txt").readText())
+            assertEquals("actual stopped original",archive.resolve(current.path.name).resolve("server/world.txt").readText())
+            assertEquals("partial",archive.resolve(".capturing-old/partial.txt").readText())
+            assertEquals("actual stopped original",world.readText());assertTrue(store.list().isEmpty())
+            upload.invoke(agent,cfg.id)
+            assertEquals(2,readyCalls);assertFalse(localRoot.resolve("dirty").exists());assertEquals(1,confirmCalls)
+            assertTrue(localRoot.resolve("local-stop.ack-pending.json").exists(),"Lost final response must preserve retry marker")
+            assertEquals("STOPPED",manager.runtime(cfg.id).state);assertFalse(base.resolve("remote-lease").exists())
+            assertTrue(manager.runtime(cfg.id).remoteWorkerReady);assertTrue(manager.runtime(cfg.id).remoteCloudReady)
+            // A fresh controller with no process/config cache must recover from durable metadata alone.
+            RunnerAgent::class.java.getDeclaredField("sessionToken").also {it.isAccessible=true}.set(agent,null)
+            agent.shutdownGracefully();oldClosed=true
+            val recovered=RunnerAgent(home,identity)
+            RunnerAgent::class.java.getDeclaredField("sessionToken").also {it.isAccessible=true}.set(recovered,"session")
+            try {upload.invoke(recovered,cfg.id)} finally {recovered.shutdownGracefully()}
+            assertEquals(2,readyCalls);assertEquals(2,confirmCalls);assertFalse(localRoot.resolve("local-stop.ack-pending.json").exists())
+            assertEquals(0,rejected);assertEquals(1,localRoot.listDirectoryEntries("stopped-snapshots-preserved-*").size)
+            manager.start(cfg.id)
+            val newest=base.resolve("remote-run").readText();assertNotEquals(report.runToken,newest)
+            assertFails {manager.localStopReady(cfg.id,"runner",report)}
+            assertFails {manager.localStopConfirmed(cfg.id,"runner",report)}
+            assertEquals(newest,base.resolve("remote-run").readText());assertTrue(base.resolve("remote-lease").exists())
+        } finally {if(!oldClosed)agent.shutdownGracefully();server.stop(0)}
+    }
+
+    @Test fun `local stop API requires assigned runner session and exact run`()=managerFixture {manager,cfg->
+        val controller=mock(RemoteController::class.java)
+        `when`(controller.supportsWorkspace(cfg)).thenReturn(true)
+        `when`(controller.supportsLiveFiles(cfg.copy(fileSyncEnabled=false))).thenReturn(true)
+        manager.attachRemoteController(controller)
+        val report=offStop(manager,cfg);val base=manager.root.resolve(cfg.id)
+        val gateway=mock(RunnerGateway::class.java)
+        `when`(gateway.authorized("runner","session")).thenReturn(true)
+        `when`(gateway.permitsInstance("runner",cfg.id)).thenReturn(true)
+        `when`(gateway.authorized("other","session")).thenReturn(true)
+        `when`(gateway.permitsInstance("other",cfg.id)).thenReturn(true)
+        val transfer=RunnerTransfer(manager,mock(RunnerRegistry::class.java));val api=RunnerTransferApi(transfer,gateway,manager)
+        try {
+            assertEquals(0,api.capabilities(cfg.id,"runner","session")["fileSyncEnabled"])
+            assertEquals(1,api.capabilities(cfg.id,"runner","session")["localStopQueueSafe"])
+            assertFailsWith<org.springframework.web.server.ResponseStatusException>{api.localStopReady(cfg.id,report,"runner","expired")}
+            assertFailsWith<org.springframework.web.server.ResponseStatusException>{api.localStopReady(cfg.id,report,"other","session")}
+            assertFails {api.localStopReady(cfg.id,report.copy(runToken="wrong"),"runner","session")}
+            assertTrue(base.resolve("remote-lease").exists())
+            assertFails {api.localStopConfirmed(cfg.id,report,"runner","session")}
+            assertEquals(mapOf("ok" to true),api.localStopReady(cfg.id,report,"runner","session"))
+            assertEquals(mapOf("ok" to true),api.localStopReady(cfg.id,report,"runner","session"))
+            assertTrue(base.resolve("remote-lease").exists());assertEquals("SYNC_FAILED",manager.runtime(cfg.id).state)
+            assertFailsWith<org.springframework.web.server.ResponseStatusException>{api.localStopConfirmed(cfg.id,report,"runner","expired")}
+            assertFails {api.localStopConfirmed(cfg.id,report.copy(runToken="wrong"),"runner","session")}
+            assertEquals(mapOf("ok" to true),api.localStopConfirmed(cfg.id,report,"runner","session"))
+            assertEquals(mapOf("ok" to true),api.localStopConfirmed(cfg.id,report,"runner","session"))
+            assertFalse(base.resolve("remote-lease").exists());assertEquals("STOPPED",manager.runtime(cfg.id).state)
+        }finally{api.close();transfer.close()}
+    }
+
+    @Test fun `staged local exit survives manager reload without blocking another instance`()=managerFixture {manager,cfg->
+        val controller=mock(RemoteController::class.java)
+        `when`(controller.supportsWorkspace(cfg)).thenReturn(true)
+        `when`(controller.supportsLiveFiles(cfg.copy(fileSyncEnabled=false))).thenReturn(true)
+        manager.attachRemoteController(controller)
+        val report=offStop(manager,cfg);val base=manager.root.resolve(cfg.id)
+        manager.localStopReady(cfg.id,"runner",report)
+        assertTrue(base.resolve("remote-lease").exists())
+        val other=manager.create(CreateRequest("unrelated-${UUID.randomUUID()}","0.16.14",java.net.ServerSocket(0).use {it.localPort},512,loader="Fabric"))["config"] as Instance
+        try {
+            manager.assignRunner(other.id,"other-runner")
+            manager.runtime(other.id).state="STOPPED"
+            manager.start(other.id);manager.remoteState(other.id,"other-runner","RUNNING")
+            assertEquals("RUNNING",manager.runtime(other.id).state)
+            val otherLease=manager.root.resolve(other.id).resolve("remote-lease")
+            assertEquals("other-runner",otherLease.readText())
+            val reopened=ServerManager()
+            try {
+                assertEquals("UNKNOWN",reopened.runtime(cfg.id).state)
+                reopened.localStopConfirmed(cfg.id,"runner",report)
+                reopened.localStopConfirmed(cfg.id,"runner",report)
+                assertEquals("STOPPED",reopened.runtime(cfg.id).state);assertFalse(base.resolve("remote-lease").exists())
+                assertTrue(reopened.runtime(cfg.id).remoteWorkerReady);assertTrue(reopened.runtime(cfg.id).remoteCloudReady)
+                assertEquals("other-runner",otherLease.readText());assertEquals("RUNNING",manager.runtime(other.id).state)
+            }finally{reopened.shutdown()}
+        }finally{manager.root.resolve(other.id).toFile().deleteRecursively()}
+    }
+
 }

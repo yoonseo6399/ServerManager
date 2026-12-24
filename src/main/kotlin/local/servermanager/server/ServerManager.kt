@@ -831,11 +831,95 @@ class ServerManager {
             remoteController?.completed(i)
         }
     }
+    /** Manager-side authoritative preflight; OFF never authorizes abandoning accepted transfers. */
+    fun localStopQueueSafe(id:String,runnerId:String):Boolean {
+        val r=runtime(id)
+        synchronized(r) {
+            val base=root.resolve(id)
+            val cache=base.resolve("runner-transfer")
+            return instance(id).runnerId==runnerId && instance(id).fileSyncEnabled==false &&
+                !backgroundPending(id) && !folderImportMarker(id).exists() &&
+                !base.resolve("sync-enable.pending").exists() && !base.resolve("remote-install.pending").exists() &&
+                !r.recoveringFiles && !r.cloudSyncActive && !r.diagnosticActive && !r.modBusy && !r.remoteFileBusy &&
+                (!cache.exists(LinkOption.NOFOLLOW_LINKS) ||
+                    (cache.isDirectory(LinkOption.NOFOLLOW_LINKS) && cache.listDirectoryEntries().isEmpty()))
+        }
+    }
+    // SYNC_FAILED is not proof of exit: require a durable report for the exact current generation.
+    private fun matchedLocalExit(id:String,runnerId:String,report:RunnerExitReport):Boolean {
+        val base=root.resolve(id)
+        val lease=base.resolve("remote-lease");val run=base.resolve("remote-run")
+        return report.runToken!=null && lease.isRegularFile(LinkOption.NOFOLLOW_LINKS) &&
+            lease.readText()==runnerId && run.isRegularFile(LinkOption.NOFOLLOW_LINKS) && run.readText()==report.runToken
+    }
+    private fun durableLocalExit(id:String,runnerId:String,r:RuntimeState):Boolean {
+        val saved=root.resolve(id).resolve("remote-exit.json")
+        return r.remotePid==null && r.exitReport!=null && saved.isRegularFile(LinkOption.NOFOLLOW_LINKS) &&
+            saved.fileSize()<=65536 && runCatching {
+                val report=mapper.readValue<RunnerExitReport>(saved.readText())
+                report==r.exitReport && matchedLocalExit(id,runnerId,report)
+            }.getOrDefault(false)
+    }
+    private data class LocalStopReceipt(val runner:String,val report:RunnerExitReport)
+    private fun localStopReceipt(id:String):LocalStopReceipt? {
+        val file=root.resolve(id).resolve("local-stop.receipt.json")
+        if(!file.exists(LinkOption.NOFOLLOW_LINKS))return null
+        require(file.isRegularFile(LinkOption.NOFOLLOW_LINKS) && file.fileSize()<=65536)
+        return mapper.readValue<LocalStopReceipt>(file.readText())
+    }
+    private fun receiptMatches(id:String,runnerId:String,report:RunnerExitReport):Boolean {
+        val run=root.resolve(id).resolve("remote-run")
+        return report.runToken!=null && run.isRegularFile(LinkOption.NOFOLLOW_LINKS) && run.readText()==report.runToken &&
+            localStopReceipt(id)==LocalStopReceipt(runnerId,report)
+    }
+    /** Stage 1: accept the current local-only exit but retain the lease until the runner confirms dirty is cleared. */
+    fun localStopReady(id:String,runnerId:String,report:RunnerExitReport) {
+        require(instance(id).runnerId==runnerId)
+        val r=runtime(id)
+        synchronized(r) {
+            check(localStopQueueSafe(id,runnerId)) {"동기화 OFF 또는 기존 전송 상태를 확인하세요"}
+            val base=root.resolve(id);val lease=base.resolve("remote-lease")
+            if(!lease.exists(LinkOption.NOFOLLOW_LINKS)) {
+                check(receiptMatches(id,runnerId,report)) {"현재 실행의 로컬 종료 영수증이 없습니다"}
+                return
+            }
+            check(r.state in setOf("SYNCING","SYNC_FAILED","UNKNOWN") && r.remotePid==null && matchedLocalExit(id,runnerId,report)) {"현재 실행의 종료 보고만 접수합니다"}
+            remoteExited(id,runnerId,report)
+            // The receipt survives a lost HTTP response or manager restart. Keep the lease to block start/maintenance.
+            atomicText(base.resolve("local-stop.receipt.json"),mapper.writeValueAsString(LocalStopReceipt(runnerId,report)))
+        }
+    }
+    /** Stage 2: the runner has durably released its local dirty marker. Lost responses are exactly idempotent. */
+    fun localStopConfirmed(id:String,runnerId:String,report:RunnerExitReport) {
+        require(instance(id).runnerId==runnerId)
+        val r=runtime(id)
+        synchronized(r) {
+            check(localStopQueueSafe(id,runnerId) && receiptMatches(id,runnerId,report)) {"현재 실행의 로컬 종료 영수증을 확인하세요"}
+            if(root.resolve(id).resolve("remote-lease").exists(LinkOption.NOFOLLOW_LINKS)) {
+                check(r.state in setOf("SYNCING","SYNC_FAILED","UNKNOWN") && r.remotePid==null &&
+                    matchedLocalExit(id,runnerId,report)) {"현재 실행의 종료 보고만 접수합니다"}
+                remoteExited(id,runnerId,report)
+                remoteCommitted(id,runnerId)
+            }
+            if(r.state=="STOPPED"){r.remoteWorkerReady=true;r.remoteCloudReady=true}
+        }
+        resumeRemoteRestart(id)
+    }
     fun remoteWorkerReady(id:String,runnerId:String) {
         if(instance(id).runnerId!=runnerId)return
         val r=runtime(id)
-        if(!instance(id).syncEnabled() && r.state in setOf("SYNCING","UNKNOWN") && r.exitReport!=null && root.resolve(id).resolve("remote-lease").exists() && !folderImportMarker(id).exists())remoteCommitted(id,runnerId)
-        synchronized(r) { if(r.state=="STOPPED") {r.remoteWorkerReady=true;if(!instance(id).syncEnabled())r.remoteCloudReady=true} }
+        synchronized(r) {
+            // A legacy token-less state frame cannot bypass the exact-run second acknowledgement.
+            val run=root.resolve(id).resolve("remote-run")
+            val staged=runCatching {localStopReceipt(id)?.let {receipt->
+                run.isRegularFile(LinkOption.NOFOLLOW_LINKS) && run.readText()==receipt.report.runToken
+            }==true}.getOrElse {r.event("error","로컬 종료 확인 영수증을 보존하고 검사하세요");true}
+            val legacyReady=r.state in setOf("SYNCING","UNKNOWN") && r.exitReport!=null
+            val failedReady=r.state=="SYNC_FAILED" && localStopQueueSafe(id,runnerId) && durableLocalExit(id,runnerId,r)
+            if(!staged && !instance(id).syncEnabled() && (legacyReady || failedReady) &&
+                root.resolve(id).resolve("remote-lease").exists() && !folderImportMarker(id).exists())remoteCommitted(id,runnerId)
+            if(r.state=="STOPPED") {r.remoteWorkerReady=true;if(!instance(id).syncEnabled())r.remoteCloudReady=true}
+        }
         resumeRemoteRestart(id)
     }
     fun remoteCloudReady(id:String) {

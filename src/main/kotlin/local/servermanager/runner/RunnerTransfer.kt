@@ -256,7 +256,9 @@ class RunnerTransferApi(private val transfer:RunnerTransfer,private val gateway:
     }
     @GetMapping("/{instanceId}/capabilities") fun capabilities(@PathVariable instanceId:String,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Int> {
-        check(runnerId,token,instanceId);return mapOf("resumeProtocol" to 1,"batchProtocol" to 1,"parallel" to TransferBatch.PARALLEL,"exitReasonProtocol" to 1,"exitReportProtocol" to 2,"asyncTransferProtocol" to 2,"stoppedSnapshotProtocol" to 1)
+        check(runnerId,token,instanceId);return mapOf("resumeProtocol" to 1,"batchProtocol" to 1,"parallel" to TransferBatch.PARALLEL,"exitReasonProtocol" to 1,"exitReportProtocol" to 2,"asyncTransferProtocol" to 2,"stoppedSnapshotProtocol" to 1,
+            "localStopProtocol" to 1,"fileSyncEnabled" to if(manager.instance(instanceId).syncEnabled())1 else 0,
+            "localStopQueueSafe" to if(!tasks.busy(instanceId) && manager.localStopQueueSafe(instanceId,runnerId))1 else 0)
     }
     @PutMapping("/{instanceId}/batch") fun batch(@PathVariable instanceId:String,@RequestParam transferId:String,req:jakarta.servlet.http.HttpServletRequest,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Boolean> {
@@ -277,6 +279,16 @@ class RunnerTransferApi(private val transfer:RunnerTransfer,private val gateway:
     @PostMapping("/{instanceId}/exit") fun exited(@PathVariable instanceId:String,@RequestBody report:RunnerExitReport,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Boolean> {
         check(runnerId,token,instanceId);manager.remoteExited(instanceId,runnerId,report);return mapOf("ok" to true)
+    }
+    @PostMapping("/{instanceId}/local-stop-ready") fun localStopReady(@PathVariable instanceId:String,@RequestBody report:RunnerExitReport,
+        @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Boolean> {
+        check(runnerId,token,instanceId);check(!tasks.busy(instanceId)) {"기존 파일 전송을 먼저 확인하세요"}
+        manager.localStopReady(instanceId,runnerId,report);return mapOf("ok" to true)
+    }
+    @PostMapping("/{instanceId}/local-stop-confirmed") fun localStopConfirmed(@PathVariable instanceId:String,@RequestBody report:RunnerExitReport,
+        @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Boolean> {
+        check(runnerId,token,instanceId);check(!tasks.busy(instanceId)) {"기존 파일 전송을 먼저 확인하세요"}
+        manager.localStopConfirmed(instanceId,runnerId,report);return mapOf("ok" to true)
     }
     @GetMapping("/{instanceId}/transfer-state") fun state(@PathVariable instanceId:String,@RequestParam transferId:String,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?,@RequestParam(defaultValue="1") protocol:Int=1):Any {

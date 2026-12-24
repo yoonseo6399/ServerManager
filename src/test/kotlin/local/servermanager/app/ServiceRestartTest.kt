@@ -50,4 +50,30 @@ class ServiceRestartTest {
             assertEquals("LEGACY_GAME_RUNNING",desktop.serviceRestartStatus().reason);assertFails {desktop.requestServiceRestart()}
         } finally {manager.runtime(id).process=null;manager.runtime(id).state="STOPPED";manager.root.resolve(id).toFile().deleteRecursively()}
     }
+    @Test fun `manager maintenance gate opens only after verified local handoff recovery`()=fixture {manager,desktop->
+        val cfg=manager.create(CreateRequest("off-handoff-restart-fixture","21.1.264",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val id=cfg.id
+        val controller=mock(RemoteController::class.java)
+        manager.attachRemoteController(controller)
+        manager.assignRunner(id,"runner")
+        val assigned=manager.instance(id)
+        `when`(controller.supportsWorkspace(assigned)).thenReturn(true)
+        `when`(controller.supportsLiveFiles(assigned.copy(fileSyncEnabled=false))).thenReturn(true)
+        try {
+            manager.runtime(id).state="STOPPED";manager.setFileSync(id,false)
+            manager.start(id);manager.remoteState(id,"runner","RUNNING");manager.remoteState(id,"runner","SYNCING","종료 코드 0")
+            val base=manager.root.resolve(id)
+            val exit=RunnerExitReport(0,runToken=base.resolve("remote-run").readText())
+            manager.remoteExited(id,"runner",exit);manager.remoteState(id,"runner","SYNC_FAILED","종료 복사본 접수 거부")
+            assertFalse(desktop.updateDecision().apply);assertEquals("TRANSFER_ACTIVE",desktop.serviceRestartStatus().reason)
+            assertFails {desktop.requestServiceRestart()}
+            assertFails {manager.remoteExited(id,"runner",exit.copy(runToken="wrong"))}
+            assertFalse(desktop.serviceRestartStatus().canRestart)
+            manager.remoteWorkerReady(id,"runner")
+            assertEquals("STOPPED",manager.runtime(id).state);assertFalse(base.resolve("remote-lease").exists())
+            assertEquals("COMPLETE",manager.runtime(id).fileTransfer?.phase)
+            assertTrue(desktop.updateDecision().apply);assertTrue(desktop.serviceRestartStatus().canRestart)
+        }finally{manager.root.resolve(id).toFile().deleteRecursively()}
+    }
+
 }
