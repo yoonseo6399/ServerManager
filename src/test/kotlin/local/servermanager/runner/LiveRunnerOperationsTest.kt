@@ -13,6 +13,7 @@ import kotlin.test.*
 class LiveRunnerOperationsTest {
     @TempDir lateinit var temp:Path
     private val mapper=jacksonObjectMapper()
+    private val fixtureJava=Path.of(System.getProperty("java.home"),"bin",if(System.getProperty("os.name").startsWith("Windows"))"java.exe" else "java").toString()
     private fun config()=Instance(UUID.randomUUID().toString(),"live",loader="Fabric",loaderVersion="0.16.14",port=25565,memoryMb=512,javaPath="java",runnerId="runner")
     @Test fun `stopped copies survive source rewrites and queue reconstruction without hard links`() {
         val source=temp.resolve("source").createDirectory();source.resolve("world").createDirectory().resolve("data.txt").writeText("stopped world")
@@ -86,7 +87,7 @@ class LiveRunnerOperationsTest {
         }finally{release.countDown();pool.shutdownNow();agent.shutdownGracefully()}
     }
     private fun managerFixture(action:(ServerManager,Instance)->Unit) {
-        val manager=ServerManager();val cfg=(manager.create(CreateRequest("snapshot-${UUID.randomUUID()}","0.16.14",java.net.ServerSocket(0).use {it.localPort},512,loader="Fabric"))["config"] as Instance)
+        val manager=ServerManager();val cfg=(manager.create(CreateRequest("snapshot-${UUID.randomUUID()}","0.16.14",java.net.ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava,loader="Fabric"))["config"] as Instance)
         manager.instance(cfg.id).runnerId="runner";manager.runtime(cfg.id).state="STOPPED"
         val controller=mock(RemoteController::class.java);`when`(controller.supportsLiveFiles(manager.instance(cfg.id))).thenReturn(true);manager.attachRemoteController(controller)
         try{action(manager,manager.instance(cfg.id))}finally{manager.shutdown();manager.root.resolve(cfg.id).toFile().deleteRecursively()}
@@ -397,7 +398,7 @@ class LiveRunnerOperationsTest {
         val report=offStop(manager,cfg);val base=manager.root.resolve(cfg.id)
         manager.localStopReady(cfg.id,"runner",report)
         assertTrue(base.resolve("remote-lease").exists())
-        val other=manager.create(CreateRequest("unrelated-${UUID.randomUUID()}","0.16.14",java.net.ServerSocket(0).use {it.localPort},512,loader="Fabric"))["config"] as Instance
+        val other=manager.create(CreateRequest("unrelated-${UUID.randomUUID()}","0.16.14",java.net.ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava,loader="Fabric"))["config"] as Instance
         try {
             manager.assignRunner(other.id,"other-runner")
             manager.runtime(other.id).state="STOPPED"

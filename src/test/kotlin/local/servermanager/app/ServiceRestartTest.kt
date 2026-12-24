@@ -15,6 +15,7 @@ import kotlin.test.*
 
 class ServiceRestartTest {
     @TempDir lateinit var home:Path
+    private val fixtureJava=Path.of(System.getProperty("java.home"),"bin",if(System.getProperty("os.name").startsWith("Windows"))"java.exe" else "java").toString()
     private fun fixture(supervised:Boolean=true,action:(ServerManager,DesktopLifecycle)->Unit) {
         val manager=ServerManager();val runtime=mock(DesktopRuntime::class.java)
         `when`(runtime.supervised).thenReturn(supervised);`when`(runtime.home).thenReturn(home)
@@ -37,7 +38,7 @@ class ServiceRestartTest {
         fixture {_,d->home.resolve("updates").createDirectories().resolve("pending.txt").writeText("future");assertEquals("UPDATE_PENDING",d.serviceRestartStatus().reason);assertFails {d.requestServiceRestart()}}
     }
     @Test fun `work starting after acceptance cancels manual restart and permits retry when idle`()=fixture {manager,desktop->
-        val id=(manager.create(CreateRequest("restart-fixture","21.1.264",ServerSocket(0).use {it.localPort},512))["config"] as Instance).id
+        val id=(manager.create(CreateRequest("restart-fixture","21.1.264",ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava))["config"] as Instance).id
         try {
             manager.runtime(id).state="STOPPED"
             var exits=0;desktop.restartProcess={exits++}
@@ -51,7 +52,7 @@ class ServiceRestartTest {
         } finally {manager.runtime(id).process=null;manager.runtime(id).state="STOPPED";manager.root.resolve(id).toFile().deleteRecursively()}
     }
     @Test fun `manager maintenance gate opens only after verified local handoff recovery`()=fixture {manager,desktop->
-        val cfg=manager.create(CreateRequest("off-handoff-restart-fixture","21.1.264",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val cfg=manager.create(CreateRequest("off-handoff-restart-fixture","21.1.264",ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava))["config"] as Instance
         val id=cfg.id
         val controller=mock(RemoteController::class.java)
         manager.attachRemoteController(controller)
