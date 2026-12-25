@@ -197,9 +197,16 @@ class DirectRelayManagerTest {
         val w=world()
         val blocker=java.net.DatagramSocket(java.net.InetSocketAddress("127.0.0.1",w.h.gamePort)).track()
         w.h.manager.save(DirectRelaySave(DirectRelayConfig(true,w.relay.id,securePort=w.secure,agentHost="127.0.0.1",sableUdpEnabled=true),w.h.store.revision()))
-        await("TCP tunnel up",tick=w.h::pump){w.h.manager.view().relays.single {it.runnerId==w.relay.id}.diagnostics.getValue("portConflict").status=="OK" && w.h.manager.view().agents.any {it.relays.any {a->a.state=="CONNECTED"}}}
+        // Client handshake completion can precede the hub's tunnels.put() and its report.
+        // Wait for both sides, without depending on overall readiness (UDP is intentionally blocked).
+        await("TCP tunnel registered at both ends during UDP conflict",tick=w.h::pump){
+            val hub=w.h.manager.diagnostics(w.relay.id)?.hub
+            hub!=null && hub.gameListening && hub.secureListening && hub.lastBindError==null &&
+                hub.connectedAgents==1 && w.h.manager.view().agents.singleOrNull {it.runnerId==w.game.id}
+                    ?.relays?.any {a->a.relayId==w.relay.id && a.state=="CONNECTED"}==true
+        }
         player(w.h.gamePort).use {s->
-            assertTrue(roundTrip(s,"TCP during UDP conflict"));assertFalse(w.h.manager.isReady(w.relay.id))
+            assertTrue(roundTrip(s,"TCP during UDP conflict"),"TCP echo failed during UDP conflict: "+w.h.manager.diagnostics(w.relay.id));assertFalse(w.h.manager.isReady(w.relay.id))
             assertEquals("ERROR",w.h.manager.sableStatus(w.inst,w.game.id).state)
             blocker.close()
             await("UDP retry recovers",tick=w.h::pump){w.h.manager.isReady(w.relay.id)}
