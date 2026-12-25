@@ -9,6 +9,76 @@ import kotlin.test.*
 
 class RunnerTransferTest {
     @TempDir lateinit var temp:Path
+    @Test fun `legacy interrupted cache is atomically preserved when authoritative snapshot is queued`() {
+        val (transfer,base,manager,registry)=fixture();base.resolve("world.dat").writeText("original")
+        val source=temp.resolve("source").createDirectory();source.resolve("world.dat").writeText("legacy data")
+        val legacy=FileInventory.collect(source).let {(f,d)->RunnerFileManifest(f,d)}
+        val prior=transfer.begin("runner","instance",legacy,resumeProtocol=1)
+        transfer.upload("runner","instance",prior.transferId,"world.dat",0,"legacy".toByteArray())
+        val profile=temp.resolve("instance");val snapshot=java.util.UUID.randomUUID().toString()
+        `when`(manager.snapshotHead("instance","runner")).thenReturn(snapshot)
+        manager.runtime("instance").state="UNKNOWN"
+        source.resolve("world.dat").writeText("new snapshot")
+        val fresh=FileInventory.collect(source).let {(f,d)->RunnerFileManifest(f,d)}
+        val plan=transfer.begin("runner","instance",fresh,resumeProtocol=1,generation=snapshot)
+        assertNotEquals(prior.transferId,plan.transferId)
+        val archive=profile.resolve("transfer-recovery").listDirectoryEntries().single()
+        assertEquals("legacy",archive.resolve("runner-transfer/${prior.transferId}/world.dat").readText())
+        assertTrue(archive.resolve("runner-transfer/${prior.transferId}.pending.json").exists())
+        assertTrue(archive.resolve("report.json").readText().contains("LEGACY_SUPERSEDED_BY_SNAPSHOT"))
+        assertEquals("original",base.resolve("world.dat").readText())
+        assertEquals("UNKNOWN",manager.runtime("instance").state)
+        assertEquals("EXPIRED",transfer.transferState("runner","instance",prior.transferId))
+        assertFails{transfer.upload("runner","instance",prior.transferId,"world.dat",6," data".toByteArray())}
+        transfer.upload("runner","instance",plan.transferId,"world.dat",0,"new snapshot".toByteArray())
+        transfer.commit("runner","instance",plan.transferId)
+        assertEquals("new snapshot",base.resolve("world.dat").readText())
+        verify(manager).snapshotCommitted("instance","runner",snapshot)
+        verify(manager,never()).remoteCommitted("instance","runner")
+    }
+
+    @Test fun `manual reset preserves snapshot cache and refuses active lease or fresh online transfer`() {
+        val (transfer,base,manager,registry)=fixture();base.resolve("keep").writeText("before")
+        val source=temp.resolve("worker-reset").createDirectory();source.resolve("keep").writeText("changed")
+        val manifest=FileInventory.collect(source).let {(f,d)->RunnerFileManifest(f,d)}
+        val generation=java.util.UUID.randomUUID().toString()
+        `when`(manager.snapshotHead("instance","runner")).thenReturn(generation)
+        `when`(registry.online("runner")).thenReturn(true)
+        val plan=transfer.begin("runner","instance",manifest,resumeProtocol=1,generation=generation)
+        transfer.upload("runner","instance",plan.transferId,"keep",0,"cha".toByteArray())
+        assertEquals("RECENT_PROGRESS",transfer.recoveryStatus("instance").reason)
+        assertFails{transfer.reset("instance",plan.transferId)}
+        `when`(registry.online("runner")).thenReturn(false)
+        val profile=temp.resolve("instance");profile.resolve("remote-lease").writeText("preserve")
+        assertEquals("LEASE_ACTIVE",transfer.recoveryStatus("instance").reason)
+        assertFails{transfer.reset("instance",plan.transferId)}
+        assertEquals("preserve",profile.resolve("remote-lease").readText())
+        profile.resolve("remote-lease").deleteExisting()
+        assertTrue(transfer.recoveryStatus("instance").resetAllowed)
+        assertFails{transfer.reset("instance",java.util.UUID.randomUUID().toString())}
+        val archived=transfer.reset("instance",plan.transferId)
+        assertEquals("before",base.resolve("keep").readText())
+        assertEquals("cha",profile.resolve("transfer-recovery/$archived/runner-transfer/${plan.transferId}/keep").readText())
+        assertEquals("EXPIRED",transfer.transferState("runner","instance",plan.transferId))
+        val retry=transfer.begin("runner","instance",manifest,resumeProtocol=1,generation=generation)
+        assertNotEquals(plan.transferId,retry.transferId)
+        assertEquals(7L,retry.totalBytes)
+    }
+
+    @Test fun `manager restart can preserve durable superseded cache without in memory transfer`() {
+        val (transfer,base,manager,registry)=fixture()
+        val source=temp.resolve("durable-reset").createDirectory();source.resolve("world").writeText("old")
+        val manifest=FileInventory.collect(source).let {(f,d)->RunnerFileManifest(f,d)}
+        val old=transfer.begin("runner","instance",manifest,resumeProtocol=1)
+        transfer.upload("runner","instance",old.transferId,"world",0,"ol".toByteArray())
+        val generation=java.util.UUID.randomUUID().toString()
+        `when`(manager.snapshotHead("instance","runner")).thenReturn(generation)
+        val restarted=RunnerTransfer(manager,registry);val plan=restarted.begin("runner","instance",manifest,resumeProtocol=1,generation=generation)
+        assertNotEquals(old.transferId,plan.transferId)
+        assertEquals("ol",temp.resolve("instance/transfer-recovery").listDirectoryEntries().single().resolve("runner-transfer/${old.transferId}/world").readText())
+        assertFalse(base.resolve("world").exists())
+    }
+
     @Test fun `snapshot export holds a shared view until compression finishes before the next central commit`() {
         val (transfer,_,_)=fixture()
         val entered=java.util.concurrent.CountDownLatch(1);val release=java.util.concurrent.CountDownLatch(1)

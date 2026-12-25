@@ -263,6 +263,7 @@ class ServerManager {
     }
     fun configuredGamePorts(runnerId:String?,excluding:String?=null):Set<Int> = instances.values.filter {it.runnerId==runnerId && it.id!=excluding}.map {it.port}.toSet()
     fun list() = instances.values.sortedBy { it.name }.map { view(it.id) }
+    fun transferRecoveryInstances()=instances.values.filter {it.runnerId!=null}.sortedBy {it.name}
     @Synchronized fun <T> withIdle(action:()->T):T {
         check(list().all { it["pid"]==null && it["diagnosticActive"]!=true && it["modBusy"]!=true && it["state"] in setOf("NEW","STOPPED","FAILED","IMPORT_FAILED") }) { "모든 서버와 작업을 종료한 뒤 네트워크 설정을 변경하세요" }
         return action()
@@ -535,6 +536,8 @@ class ServerManager {
     private fun snapshotState(id:String)=root.resolve(id).resolve("snapshot-sync.json")
     private data class SnapshotSync(val runner:String,val pending:List<String> = emptyList(),val seen:List<String> = emptyList(),val revisions:Map<String,String?> = emptyMap())
     private fun snapshotSync(id:String):SnapshotSync?=snapshotState(id).takeIf {it.exists()}?.let {require(!Files.isSymbolicLink(it) && it.fileSize()<1024*1024);mapper.readValue<SnapshotSync>(it.readText())}
+    /** Queue head is authoritative even when the transient displayed state is UNKNOWN. */
+    fun snapshotHead(id:String,runner:String):String?=snapshotSync(id)?.takeIf {it.runner==runner}?.pending?.firstOrNull()?.also {require(StoppedSnapshots.valid(it))}
     fun backgroundPending(id:String)=snapshotSync(id)?.pending?.isNotEmpty()==true || root.resolve(id).resolve("runner-edits.pending").exists()
     fun checkSnapshot(id:String,runner:String,generation:String) {
         require(StoppedSnapshots.valid(generation));val state=snapshotSync(id)

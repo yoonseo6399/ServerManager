@@ -14,6 +14,11 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.WRITE
 import java.util.UUID
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.time.Instant
+import jakarta.servlet.http.HttpServletRequest
+import org.springframework.scheduling.annotation.Scheduled
 import kotlin.io.path.*
 
 data class RunnerFileManifest(val files:Map<String,CloudFile>,val directories:Set<String>)
@@ -21,10 +26,12 @@ data class RunnerTransferBegin(val manifest:RunnerFileManifest,val importRequest
 data class RunnerTransferPlan(val transferId:String,val changedFiles:Set<String>,val offsets:Map<String,Long> = emptyMap(),val completedFiles:Int=0,val completedBytes:Long=0,val totalFiles:Int=0,val totalBytes:Long=0)
 private data class StoredTransfer(val generation:String?=null,val protocol:Int=1,val runnerId:String,val instanceId:String,val context:String,val manifest:RunnerFileManifest,val before:RunnerFileManifest,val importRequest:String?,val createdAt:Long=System.currentTimeMillis())
 private data class TransferReceipt(val runnerId:String,val instanceId:String,val context:String,val importRequest:String?,val generation:String?=null)
+data class TransferRecoveryStatus(val transferId:String?=null,val runnerState:String="UNKNOWN",val managerState:String="UNKNOWN",val snapshotQueued:Boolean=false,val resetAllowed:Boolean=false,val reason:String="NO_PENDING_TRANSFER",val alert:String?=null,val observedAt:String=Instant.now().toString(),val bytes:Long?=null,val lastProgressAt:String?=null)
+private data class RecoveryCandidate(val cache:Path,val record:Path,val saved:StoredTransfer,val transferId:String)
 private data class PendingTransfer(val id:String,val runnerId:String,val instanceId:String,val manifest:RunnerFileManifest,val changed:Set<String>,val folder:Path,
     val before:RunnerFileManifest,val importRequest:String?=null,val generation:String?=null,
-    val progress:MutableMap<String,Long> = mutableMapOf(),var bytes:Long=0,var files:Int=0,
-    val totalBytes:Long=changed.sumOf {manifest.files.getValue(it).size})
+    val progress:MutableMap<String,Long> = mutableMapOf(),@Volatile var bytes:Long=0,var files:Int=0,
+    val totalBytes:Long=changed.sumOf {manifest.files.getValue(it).size}, @Volatile var progressedAt:Long=System.currentTimeMillis())
 
 @Service
 class RunnerTransfer(private val manager:ServerManager,private val registry:RunnerRegistry) {
@@ -34,6 +41,101 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
     private fun store(transfer:PendingTransfer) {
         val encoded=mapper.writeValueAsString(StoredTransfer(generation=transfer.generation,runnerId=transfer.runnerId,instanceId=transfer.instanceId,context=manager.profileDir(transfer.instanceId).toAbsolutePath().toString(),manifest=transfer.manifest,before=transfer.before,importRequest=transfer.importRequest))
         require(encoded.toByteArray().size<=64*1024*1024);atomicText(record(transfer.folder),encoded)
+    }
+    private fun cache(id:String)=manager.root.resolve(id).resolve("runner-transfer")
+    private fun candidate(id:String):RecoveryCandidate? {
+        val root=cache(id)
+        if(!root.exists(NOFOLLOW_LINKS))return null
+        require(root.isDirectory(NOFOLLOW_LINKS) && !Files.isSymbolicLink(root)) {"전송 기록 경로를 확인하세요"}
+        val entries=root.listDirectoryEntries();if(entries.isEmpty())return null
+        val records=entries.filter {it.name.endsWith(".pending.json")}
+        check(records.size==1) {"전송 기록이 하나로 확정되지 않았습니다"}
+        val file=records.single();require(file.isRegularFile(NOFOLLOW_LINKS) && file.fileSize()<=64*1024*1024)
+        val saved=mapper.readValue<StoredTransfer>(file.toFile())
+        val transfer=file.name.removeSuffix(".pending.json");require(UUID.fromString(transfer).toString()==transfer)
+        val folder=root.resolve(transfer)
+        require(entries.toSet()==setOf(file,folder) && folder.isDirectory(NOFOLLOW_LINKS) && !Files.isSymbolicLink(folder)) {"알 수 없는 전송 캐시가 있습니다"}
+        require(saved.protocol==1 && saved.instanceId==id && saved.context==manager.profileDir(id).toAbsolutePath().toString()) {"전송 기록이 현재 서버와 다릅니다"}
+        require(!receipt(id,transfer).exists(NOFOLLOW_LINKS)) {"완료 영수증이 존재합니다. 기존 전송을 먼저 확인하세요"}
+        return RecoveryCandidate(root,file,saved,transfer)
+    }
+    private fun canPreserve(id:String,c:RecoveryCandidate,head:String?):String? {
+        val profile=manager.profileDir(id);val r=manager.runtime(id)
+        if(c.saved.runnerId!=manager.instance(id).runnerId)return "RUNNER_MISMATCH"
+        if(c.saved.importRequest!=null || profile.resolve("folder-import.pending").exists(NOFOLLOW_LINKS))return "IMPORT_ACTIVE"
+        if(profile.resolve("remote-lease").exists(NOFOLLOW_LINKS) || profile.resolve("remote-run").exists(NOFOLLOW_LINKS) || profile.resolve("remote-exit.json").exists(NOFOLLOW_LINKS))return "LEASE_ACTIVE"
+        if(r.remotePid!=null || r.process?.isAlive==true || r.state in setOf("RUNNING","STARTING","STOPPING","INSTALLING","IMPORTING") || r.modBusy || r.remoteFileBusy || r.recoveringFiles || r.cloudSyncActive || r.diagnosticActive)return "SERVER_BUSY"
+        if(head==null)return "SNAPSHOT_NOT_CONFIRMED"
+        if(c.saved.generation!=null && c.saved.generation!=head)return "SNAPSHOT_ORDER_MISMATCH"
+        if(!DeltaTransfer.resetSafe(manager.serverDir(id),history(id)))return "DELTA_RECOVERY_REQUIRED"
+        return null
+    }
+    /** Caller holds the write lock and the runtime monitor. Rename the entire cache atomically;
+     * a crash leaves either the original cache or an independently recoverable archived cache. */
+    private fun preserve(id:String,c:RecoveryCandidate,head:String,reason:String):String {
+        check(canPreserve(id,c,head)==null) {"안전 복구 조건이 바뀌었습니다"}
+        check(candidate(id)==c) {"전송 기록이 바뀌었습니다"}
+        check(pending.values.filter {it.instanceId==id}.all {it.id==c.transferId && it.runnerId==c.saved.runnerId && it.generation==c.saved.generation}) {"메모리의 전송 기록이 다릅니다"}
+        val archiveRoot=manager.profileDir(id).resolve("transfer-recovery")
+        archiveRoot.createDirectories();require(archiveRoot.isDirectory(NOFOLLOW_LINKS) && !Files.isSymbolicLink(archiveRoot))
+        val archiveId=UUID.randomUUID().toString();val archive=archiveRoot.resolve(archiveId).createDirectory()
+        val log=mapOf("archiveId" to archiveId,"transferId" to c.transferId,"runnerId" to c.saved.runnerId,"instanceId" to id,"reason" to reason,"previousGeneration" to c.saved.generation,"snapshotHead" to head,"at" to Instant.now().toString())
+        val journal=archive.resolve("report.json")
+        FileChannel.open(journal,CREATE,WRITE).use {channel->val bytes=ByteBuffer.wrap(mapper.writeValueAsBytes(log));while(bytes.hasRemaining())channel.write(bytes);channel.force(true)}
+        Files.move(c.cache,archive.resolve("runner-transfer"),ATOMIC_MOVE)
+        pending.remove(c.transferId);fileLocks.keys.removeIf {it.startsWith("${c.transferId}/")}
+        invalidateInventory(id)
+        manager.runtime(id).event("system","중단된 전송 캐시를 보존했습니다. 현재 종료 복사본은 원래 실행기에서 다시 전송합니다.")
+        return archiveId
+    }
+    private fun archiveSuperseded(id:String,runner:String,generation:String?) {
+        if(generation==null)return
+        val r=manager.runtime(id)
+        synchronized(r) {
+            val head=manager.snapshotHead(id,runner)
+            if(head!=generation)return
+            val c=candidate(id) ?: return
+            if(c.saved.generation!=null || c.saved.runnerId!=runner || canPreserve(id,c,head)!=null)return
+            preserve(id,c,head,"LEGACY_SUPERSEDED_BY_SNAPSHOT")
+        }
+    }
+    private val stalledMs=5*60*1000L
+    private fun recoveryView(id:String,taskBusy:Boolean,onlineOverride:Boolean?=null):TransferRecoveryStatus {
+        val runner=manager.instance(id).runnerId ?: return TransferRecoveryStatus(reason="LOCAL_INSTANCE")
+        val online=onlineOverride ?: registry.online(runner);val r=manager.runtime(id);synchronized(r) {
+            val runnerState=if(online)"ONLINE" else "OFFLINE_CAUSE_UNKNOWN"
+            val head=try {manager.snapshotHead(id,runner)}catch(_:Exception){return TransferRecoveryStatus(runnerState=runnerState,managerState=r.state,reason="CORRUPT_SNAPSHOT_QUEUE",alert="CORRUPT_SNAPSHOT_QUEUE")}
+            val c=try {candidate(id)}catch(_:Exception){return TransferRecoveryStatus(runnerState=runnerState,managerState=r.state,snapshotQueued=head!=null,reason="CORRUPT_TRANSFER_RECORD",alert="CORRUPT_TRANSFER_RECORD")}
+            val p=c?.let {pending[it.transferId]};val bytes=p?.bytes;val last=p?.progressedAt ?: c?.record?.getLastModifiedTime()?.toMillis()
+            val stalled=last!=null && System.currentTimeMillis()-last>=stalledMs
+            val unfinished=r.fileTransfer?.phase in setOf("SCANNING","UPLOADING","VERIFYING","RETRYING","FAILED") || r.folderImport?.phase in setOf("SCANNING","UPLOADING","VERIFYING","RETRYING","FAILED") || r.state in setOf("SYNCING","SYNC_FAILED","TRANSFERRING","UNKNOWN")
+            val superseded=c!=null && c.saved.generation==null && head!=null
+            val alert=when {
+                superseded->"LEGACY_SNAPSHOT_CONFLICT"
+                !online && (c!=null || head!=null || unfinished)->"RUNNER_OFFLINE"
+                r.fileTransfer?.phase in setOf("FAILED","RETRYING") || r.folderImport?.phase in setOf("FAILED","RETRYING") || r.state=="SYNC_FAILED"->"TRANSFER_ERROR"
+                stalled && !taskBusy && p!=null && bytes!=null && p.totalBytes>bytes->"NO_PROGRESS"
+                else->null
+            }
+            val blocker=when{c==null->"NO_PENDING_TRANSFER";taskBusy->"TRANSFER_BUSY";else->canPreserve(id,c,head) ?: if(!superseded && online && !stalled)"RECENT_PROGRESS" else null}
+            return TransferRecoveryStatus(c?.transferId,runnerState,r.state,head!=null,blocker==null,blocker ?: "PRESERVE_AND_RETRY",alert,bytes=bytes,lastProgressAt=last?.let {Instant.ofEpochMilli(it).toString()})
+        }
+    }
+    fun recoveryStatus(id:String,taskBusy:Boolean=false):TransferRecoveryStatus {
+        val gate=lock(id).readLock();if(!gate.tryLock())return TransferRecoveryStatus(reason="TRANSFER_BUSY")
+        try{return recoveryView(id,taskBusy)}finally{gate.unlock()}
+    }
+    fun reset(id:String,expectedTransferId:String):String {
+        val gate=lock(id).writeLock();check(gate.tryLock()) {"전송 작업이 진행 중입니다"}
+        try {
+            val online=manager.instance(id).runnerId?.let {registry.online(it)} ?: false
+            val r=manager.runtime(id);synchronized(r) {
+                val view=recoveryView(id,false,online);check(view.resetAllowed && view.transferId==expectedTransferId) {"현재 전송을 안전하게 초기화할 수 없습니다 (${view.reason})"}
+                val c=candidate(id) ?: error("전송 기록이 없습니다")
+                val head=manager.snapshotHead(id,c.saved.runnerId) ?: error("종료 복사본 순서를 확인하세요")
+                return preserve(id,c,head,"OWNER_RESET")
+            }
+        }finally{gate.unlock()}
     }
     private fun compatibleTicket(old:String?,current:String?)=old==current || old!=null && current!=null
     private fun restore(id:String,runner:String,manifest:RunnerFileManifest,before:RunnerFileManifest,request:String?,generation:String?):PendingTransfer? {
@@ -124,6 +226,7 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
     fun begin(runnerId:String,instanceId:String,manifest:RunnerFileManifest,importRequest:String?=null,resumeProtocol:Int=0,prepared:RunnerFileManifest?=null,generation:String?=null):RunnerTransferPlan=locked(instanceId) {
         require(manager.instance(instanceId).runnerId==runnerId && registry.active(runnerId)?.allowedInstanceIds?.contains(instanceId)==true)
         if(generation!=null){require(importRequest==null);manager.checkSnapshot(instanceId,runnerId,generation)}
+        else if(importRequest==null)check(manager.snapshotHead(instanceId,runnerId)==null) {"현재 종료 복사본의 전송을 먼저 완료하세요"}
         if(importRequest!=null)manager.checkFolderImport(instanceId,runnerId,importRequest)
         else check(!manager.root.resolve(instanceId).resolve("folder-import.pending").exists()) { "기존 폴더 가져오기 작업이 진행 중입니다" }
         manager.checkTransferReady(instanceId)
@@ -150,6 +253,7 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
             }
         }
         require(resumeProtocol in 0..1)
+        archiveSuperseded(instanceId,runnerId,generation)
         val previous=restore(instanceId,runnerId,manifest,old,importRequest,generation)
         val transfer=previous ?: run {
             val id=UUID.randomUUID().toString()
@@ -190,7 +294,7 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
             check(offset==progress && offset+bytes.size<=file.size) {"파일 청크 순서가 맞지 않습니다"}
             val target=FileInventory.safePath(transfer.folder,path);target.parent.createDirectories()
             FileChannel.open(target,CREATE,WRITE).use {channel->channel.position(offset);val remaining=ByteBuffer.wrap(bytes);while(remaining.hasRemaining())channel.write(remaining)}
-            synchronized(transfer){transfer.progress[path]=offset+bytes.size;transfer.bytes+=bytes.size;if(offset+bytes.size==file.size)transfer.files++;report(transfer,"UPLOADING")}
+            synchronized(transfer){transfer.progress[path]=offset+bytes.size;transfer.bytes+=bytes.size;transfer.progressedAt=System.currentTimeMillis();if(offset+bytes.size==file.size)transfer.files++;report(transfer,"UPLOADING")}
         }
     }
     fun batch(runner:String,id:String,transferId:String,bytes:ByteArray)=shared(id) {
@@ -219,7 +323,7 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
         }
         val transfer=pending[transferId] ?: error("관리 서버 재시작 후에는 먼저 파일 목록으로 전송을 재개하세요")
         require(transfer.runnerId==runnerId && transfer.instanceId==instanceId)
-        fun checkRequest() {transfer.generation?.let {manager.checkSnapshot(instanceId,runnerId,it)};transfer.importRequest?.let {manager.checkFolderImport(instanceId,runnerId,it)}}
+        fun checkRequest() {transfer.generation?.let {manager.checkSnapshot(instanceId,runnerId,it)};transfer.importRequest?.let {manager.checkFolderImport(instanceId,runnerId,it)};if(transfer.generation==null && transfer.importRequest==null)check(manager.snapshotHead(instanceId,runnerId)==null) {"현재 종료 복사본의 전송을 먼저 완료하세요"}}
         checkRequest()
         invalidateInventory(instanceId)
         report(transfer,"VERIFYING","변경 파일을 검증하고 반영하고 있습니다")
@@ -247,6 +351,24 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
 class RunnerTransferApi(private val transfer:RunnerTransfer,private val gateway:RunnerGateway,private val manager:ServerManager) {
     private val tasks=TransferTasks()
     @jakarta.annotation.PreDestroy fun close(){tasks.close()}
+    fun ownerRecoveryStatus(id:String)=transfer.recoveryStatus(id,tasks.busy(id))
+    fun ownerRecoveryAlerts():List<Map<String,Any?>> = manager.transferRecoveryInstances().mapNotNull {instance->
+        val status=ownerRecoveryStatus(instance.id);status.alert?.let {mapOf("instanceId" to instance.id,"name" to instance.name,"status" to status)}
+    }
+    fun ownerReset(id:String,expectedTransferId:String)=tasks.exclusiveIdle(id){transfer.reset(id,expectedTransferId)}
+    /** Persist sanitized evidence only when the failure fingerprint changes; never log raw error or paths. */
+    @Scheduled(fixedDelay=20000) fun watchRecovery() {
+        manager.transferRecoveryInstances().forEach {instance->runCatching {
+            val status=ownerRecoveryStatus(instance.id);if(status.reason=="TRANSFER_BUSY")return@runCatching
+            val path=manager.profileDir(instance.id).resolve("transfer-recovery-report.json")
+            val mapper=jacksonObjectMapper()
+            val old=if(path.isRegularFile(NOFOLLOW_LINKS) && path.fileSize()<65536)runCatching {mapper.readValue<TransferRecoveryStatus>(path.toFile())}.getOrNull() else null
+            val changed=old?.alert!=status.alert || old?.transferId!=status.transferId || old?.runnerState!=status.runnerState
+            if(status.alert!=null && changed) {
+                atomicText(path,mapper.writeValueAsString(status));manager.runtime(instance.id).event("system","파일 인계 진단 알림: ${status.alert} · 실행기 ${status.runnerState}")
+            } else if(old?.alert!=null && status.alert==null)atomicText(path,mapper.writeValueAsString(status))
+        }}
+    }
     private fun pending(protocol:Int):ResponseEntity<Void> = ResponseEntity.status(if(protocol>=2)202 else 503).header("Retry-After","5").header("X-SM-Transfer-State","VERIFYING").header("Cache-Control","no-store").build()
     private fun taskKey(id:String,runner:String,operation:String,request:String)=TransferTasks.Key(id,runner,manager.profileDir(id).toAbsolutePath().toString(),operation,request)
 
@@ -342,4 +464,24 @@ class RunnerTransferApi(private val transfer:RunnerTransfer,private val gateway:
             transfer.commit(runnerId,instanceId,transferId);mapOf("committed" to true)
         } ?: pending(protocol)
     }
+}
+
+/** Human owner admin API scope and fresh passkey for reset. */
+@RestController
+@RequestMapping("/api/admin/instances/{id}/transfer-recovery")
+class TransferRecoveryApi(private val transfers:RunnerTransferApi,private val audit:AuditLog) {
+    data class ResetRequest(val transferId:String,val confirmed:Boolean=false)
+    @GetMapping fun status(@PathVariable id:String)=transfers.ownerRecoveryStatus(id)
+    @PostMapping fun reset(@PathVariable id:String,@RequestBody body:ResetRequest,req:HttpServletRequest):Map<String,Any> {
+        freshDesktop(req);require(body.confirmed)
+        val archive=transfers.ownerReset(id,body.transferId)
+        audit.append(req.userPrincipal.name,"preserve and retry transfer $id",200,"web")
+        return mapOf("archiveId" to archive,"preserved" to true,"retryPending" to true)
+    }
+}
+
+@RestController
+@RequestMapping("/api/admin/transfer-recovery-alerts")
+class TransferRecoveryAlertsApi(private val transfers:RunnerTransferApi) {
+    @GetMapping fun alerts()=transfers.ownerRecoveryAlerts()
 }

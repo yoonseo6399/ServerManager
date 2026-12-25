@@ -9,6 +9,11 @@ class TransferTasks:AutoCloseable {
     private val jobs=linkedMapOf<Key,Future<Any>>()
     private val pool=ThreadPoolExecutor(2,2,0,TimeUnit.SECONDS,ArrayBlockingQueue(8),{r->Thread(r,"transfer-transaction").apply {isDaemon=true}})
     fun busy(instance:String)=synchronized(monitor){jobs.any {(k,v)->k.instance==instance&&!v.isDone}}
+    /** Serialize owner reset against async begin/commit admission and forget resolved responses. */
+    fun <T> exclusiveIdle(instance:String,action:()->T):T=synchronized(monitor) {
+        check(jobs.none {(k,v)->k.instance==instance&&!v.isDone}) {"파일 전송 작업이 실행 중입니다. 완료 후 다시 확인하세요"}
+        action().also {jobs.entries.removeIf {it.key.instance==instance}}
+    }
     @Suppress("UNCHECKED_CAST")
     fun <T:Any> poll(key:Key,consume:Boolean=false,work:()->T):T? {
         val future=synchronized(monitor) {

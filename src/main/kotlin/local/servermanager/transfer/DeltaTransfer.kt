@@ -65,6 +65,15 @@ object DeltaTransfer {
             validate(it.before,base);validate(it.after,base)
         }
     }
+    /** Resets never move a partially applied delta or its recovery journal. */
+    fun resetSafe(base:Path,history:Path):Boolean=runCatching {
+        if(!history.exists())true else {
+            require(history.isDirectory(NOFOLLOW_LINKS) && !Files.isSymbolicLink(history))
+            history.listDirectoryEntries().filter {name.matches(it.name)}.all {folder->
+                folder.resolve("transaction.json").isRegularFile(NOFOLLOW_LINKS) && read(folder,base).phase!="PREPARED"
+            }
+        }
+    }.getOrDefault(false)
     fun recover(base:Path,history:Path) {
         if(!history.exists())return
         require(history.isDirectory(NOFOLLOW_LINKS) && !Files.isSymbolicLink(history))
