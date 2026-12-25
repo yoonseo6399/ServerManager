@@ -20,6 +20,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -28,11 +29,11 @@ jobs:
         run: python scripts/prepare-youtube-source.py
       - name: Verify temporary SSH on Mac and Windows
         shell: bash
-        run: ./gradlew test --tests local.servermanager.SupportSshTest --no-daemon
+        run: ./gradlew test --tests local.servermanager.SupportSshTest --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2
       - name: Verify file handoff and recovery
         shell: bash
-        run: ./gradlew test --tests local.servermanager.DeltaTransferTest --tests local.servermanager.RunnerReceiptRecoveryTest --tests local.servermanager.VerifiedInventoryTest --tests local.servermanager.RunnerIdleStopTest --tests local.servermanager.StartActorTest --tests local.servermanager.PowerSavingTest --tests local.servermanager.RunnerTransferTest --tests local.servermanager.RunnerFoldersTest --tests local.servermanager.TransferMeterTest --tests local.servermanager.TransferTasksTest --tests local.servermanager.TransferWaitTest --tests local.servermanager.TransferBatchTest --tests local.servermanager.RunnerUpdateTest --tests local.servermanager.RunnerWorkspaceTest --tests local.servermanager.RemoteForceStopTest --tests local.servermanager.QueryEndpointTest --tests local.servermanager.SableRelayTest --tests local.servermanager.SableRunnerTest --tests local.servermanager.DatagramOutboxTest --tests local.servermanager.ModSearchTest --tests local.servermanager.ModArtifactsTest --tests local.servermanager.StopWatchdogTest --no-daemon
+        run: ./gradlew test --tests local.servermanager.DeltaTransferTest --tests local.servermanager.RunnerReceiptRecoveryTest --tests local.servermanager.VerifiedInventoryTest --tests local.servermanager.RunnerIdleStopTest --tests local.servermanager.StartActorTest --tests local.servermanager.PowerSavingTest --tests local.servermanager.RunnerTransferTest --tests local.servermanager.RunnerFoldersTest --tests local.servermanager.TransferMeterTest --tests local.servermanager.TransferTasksTest --tests local.servermanager.TransferWaitTest --tests local.servermanager.TransferBatchTest --tests local.servermanager.RunnerUpdateTest --tests local.servermanager.RunnerWorkspaceTest --tests local.servermanager.RemoteForceStopTest --tests local.servermanager.QueryEndpointTest --tests local.servermanager.SableRelayTest --tests local.servermanager.SableRunnerTest --tests local.servermanager.DatagramOutboxTest --tests local.servermanager.ModSearchTest --tests local.servermanager.ModArtifactsTest --tests local.servermanager.StopWatchdogTest --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2
       - name: Verify central runner control permissions
         if: runner.os != 'Windows'
         shell: bash
-        run: ./gradlew test --tests local.servermanager.RunnerRegistryTest --tests local.servermanager.RunnerGatewayTest --tests local.servermanager.FolderImportTest --tests local.servermanager.FileSyncTest --tests local.servermanager.AccountRoleTest --no-daemon
+        run: ./gradlew test --tests local.servermanager.RunnerRegistryTest --tests local.servermanager.RunnerGatewayTest --tests local.servermanager.FolderImportTest --tests local.servermanager.FileSyncTest --tests local.servermanager.AccountRoleTest --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2

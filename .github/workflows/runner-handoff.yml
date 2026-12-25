@@ -20,6 +20,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -27,7 +28,7 @@ jobs:
         run: python scripts/prepare-youtube-source.py
       - name: Build the runner jar from this checkout
         shell: bash
-        run: ./gradlew bootJar --no-daemon && echo "RUNNER_JAR=$GITHUB_WORKSPACE/build/libs/server-manager-$(cat VERSION).jar" >> "$GITHUB_ENV"
+        run: ./gradlew bootJar --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2 && echo "RUNNER_JAR=$GITHUB_WORKSPACE/build/libs/server-manager-$(cat VERSION).jar" >> "$GITHUB_ENV"
       - name: Handoff with this checkout's bootstrap and the real runner (throwaway identity, unreachable loopback manager, no resident host)
         shell: bash
         run: python scripts/test-runner-handoff.py --runner-jar "$RUNNER_JAR"
@@ -47,4 +48,4 @@ jobs:
         run: python scripts/test-runner-setup.py
       - name: Activation guard and supervisor-gated restart
         shell: bash
-        run: ./gradlew test --tests local.servermanager.UpdateCoordinatorTest --tests local.servermanager.RunnerUpdateTest --tests local.servermanager.RunnerServiceRestartTest --no-daemon
+        run: ./gradlew test --tests local.servermanager.UpdateCoordinatorTest --tests local.servermanager.RunnerUpdateTest --tests local.servermanager.RunnerServiceRestartTest --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2

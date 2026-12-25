@@ -2,6 +2,7 @@
 """Focused offline baseline tests and a real staged trust-store regression."""
 import json
 import pathlib
+import os
 import shutil
 import subprocess
 import tempfile
@@ -91,13 +92,22 @@ class RuntimeSecurityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             store = root / "cacerts"
-            shutil.copy2(java.parent.parent / "lib/security/cacerts", store)
+            # This is a private, deliberately editable fixture, not the shipped trust store.
+            # A vendor JDK may ship cacerts with mode 0444; copy2 preserves that mode and
+            # keytool cannot inject the synthetic certificates as an unprivileged CI user.
+            shutil.copyfile(java.parent.parent / "lib/security/cacerts", store)
+            store.chmod(0o600)
             subprocess.run([str(java), "-cp", str(classes), "RuntimeTrust", "harden", str(store)], check=True, capture_output=True)
             for number, cn in enumerate(("emSign ECC Root CA - G3", "AAA Certificate Services")):
                 keys, cert = root / f"key{number}.p12", root / f"cert{number}.der"
                 subprocess.run([str(keytool), "-genkeypair", "-alias", "fixture", "-keyalg", "EC", "-groupname", "secp256r1", "-dname", f"CN={cn},O=Test Fixture", "-validity", "1", "-keystore", str(keys), "-storepass", "changeit", "-keypass", "changeit"], check=True, capture_output=True)
                 subprocess.run([str(keytool), "-exportcert", "-alias", "fixture", "-keystore", str(keys), "-storepass", "changeit", "-file", str(cert)], check=True, capture_output=True)
-                subprocess.run([str(keytool), "-importcert", "-noprompt", "-alias", f"unfamiliar-vendor-alias-{number}", "-file", str(cert), "-keystore", str(store), "-storepass", "changeit"], check=True, capture_output=True)
+                imported = subprocess.run([str(keytool), "-importcert", "-noprompt", "-alias", f"unfamiliar-vendor-alias-{number}", "-file", str(cert), "-keystore", str(store), "-storepass", "changeit"], capture_output=True, text=True)
+                self.assertEqual(imported.returncode, 0, imported.stderr)
+            # Production hardening must be able to replace a read-only copy atomically and
+            # preserve the vendor's mode. Never chmod a real installed JDK.
+            if os.name == "posix":
+                store.chmod(0o444)
             def run(mode):
                 return subprocess.run([str(java), "-cp", str(classes), "RuntimeTrust", mode, str(store)], capture_output=True, text=True)
             self.assertNotEqual(run("check").returncode, 0)
@@ -105,6 +115,8 @@ class RuntimeSecurityTests(unittest.TestCase):
             self.assertEqual(hardened.returncode, 0, hardened.stderr)
             self.assertIn("removed=2", hardened.stdout)
             self.assertEqual(run("check").returncode, 0)
+            if os.name == "posix":
+                self.assertEqual(store.stat().st_mode & 0o777, 0o444)
 
     def test_missing_and_linked_store_refused(self):
         java, classes = security.build_trust_tool()

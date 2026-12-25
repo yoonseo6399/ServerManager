@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Timeout
 import org.mockito.Mockito.*
 import org.springframework.web.socket.*
 import java.net.ServerSocket
+import java.net.ConnectException
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
@@ -21,6 +23,7 @@ class RunnerTcpRelayTest {
         `when`(network.config()).thenReturn(config);`when`(network.resolve("alpha.server.example.com")).thenReturn("alpha")
         val gateway=RunnerGateway(registry,manager,network)
         val commands=CopyOnWriteArrayList<RunnerMessage>();val gameData=CopyOnWriteArrayList<ByteArray>()
+        val ingressStates=CopyOnWriteArrayList<String>()
         var supported=false
         `when`(registry.tcpRelaySupported("relay")).thenAnswer {supported}
         doAnswer {supported=it.arguments[1] as Boolean;null}.`when`(registry).tcpRelayCapability(anyString(),anyBoolean())
@@ -38,7 +41,7 @@ class RunnerTcpRelayTest {
                 is TextMessage-> {
                     val message=mapper.readValue<RunnerMessage>(frame.payload)
                     when(message.type) {
-                        "relay-config"->ingress.listen(if(message.state=="ON")ingressPort else null)
+                        "relay-config"->{ingress.listen(if(message.state=="ON")ingressPort else null);ingressStates.add(message.state!!)}
                         "relay-opened"->ingress.ready(message.streamId!!)
                         "relay-closed"->ingress.end(message.streamId!!)
                     }
@@ -65,8 +68,17 @@ class RunnerTcpRelayTest {
                 assertContentEquals(raw,gameData.single())
                 assertEquals(1,commands.count {it.type=="start"})
             }
-            gateway.completed(instance)
-            assertFails {Socket("127.0.0.1",ingressPort).close()}
+            // Reserve a distinct source port while ingress is still listening. On Linux an
+            // unbound loopback connect to a just-closed ephemeral port can self-connect;
+            // such a connect is not evidence of an active relay listener.
+            Socket().use {probe->
+                probe.bind(InetSocketAddress("127.0.0.1",0))
+                assertNotEquals(ingressPort,probe.localPort)
+                assertEquals("ON",ingressStates.last())
+                gateway.completed(instance)
+                assertEquals("OFF",ingressStates.last(),"relay OFF must be delivered and listener close completed")
+                assertFailsWith<ConnectException> {probe.connect(InetSocketAddress("127.0.0.1",ingressPort),2000)}
+            }
             gateway.afterConnectionClosed(ingressSession,CloseStatus.NORMAL)
             assertTrue(commands.none {it.type=="stop"})
         } finally {gateway.completed(instance);ingress.close();gateway.closeDatagrams()}
