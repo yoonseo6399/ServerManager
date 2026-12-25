@@ -38,4 +38,19 @@ test('authenticated owner sees offline legacy handoff collision and can preserve
  await panel.getByRole('button',{name:'전송 상태 초기화'}).click();await panel.getByRole('button',{name:'보존하고 재시도'}).click();await expect(panel.getByText(/전송 캐시 보존 완료/)).toBeVisible();await expect(panel.getByRole('button',{name:'전송 상태 초기화'})).toBeDisabled();
  expect(await readFile(profile+'/server/world.dat','utf8')).toBe('before');expect(await readFile(profile+'/snapshot-sync.json','utf8')).toBe(queue);
  const archive=(await readdir(profile+'/transfer-recovery')).filter(x=>!x.startsWith('.'));expect(archive).toHaveLength(1);const dest=profile+'/transfer-recovery/'+archive[0];expect(await readFile(dest+`/runner-transfer/${oldId}/world.dat`,'utf8')).toBe('old');expect(JSON.parse(await readFile(dest+'/report.json','utf8')).reason).toBe('OWNER_RESET');await expect(stat(profile+'/runner-transfer')).rejects.toThrow();await page.screenshot({path:home+'/transfer-recovery-after.png'});
+ // A bounded preexisting diagnostic is buffered while offline and flushed by the actual
+ // enrolled runner's authenticated WebSocket. It does not authorize cross-instance writes.
+ const report={reportId:randomUUID(),observedAt:Date.now(),phase:'STOPPED_COPY',failure:'STATE_CONFLICT',httpStatus:409,gameObservation:'NOT_OBSERVED',dirtyMarker:true,stoppedCopies:1};
+ const pendingReport=runnerHome+'/instances/'+id+'/handoff-report.pending.json';
+ const denied=runnerHome+'/instances/'+randomUUID()+'/handoff-report.pending.json';
+ const {dirname}=await import('node:path');await mkdir(dirname(pendingReport),{recursive:true});await mkdir(dirname(denied),{recursive:true});
+ await writeFile(pendingReport,JSON.stringify(report));await writeFile(denied,JSON.stringify({...report,reportId:randomUUID()}));
+ const live=spawn(java,[...trust,'-jar',jar,'--runner'],{env:{...process.env,SERVER_MANAGER_RUNNER_HOME:runnerHome},stdio:['ignore','ignore','ignore']});
+ try{
+   await expect.poll(async()=>{try{return JSON.parse(await readFile(profile+'/runner-handoff-diagnostic.json','utf8')).report.reportId;}catch{return null;}},{timeout:45000}).toBe(report.reportId);
+   await expect.poll(async()=>{try{await stat(pendingReport);return false;}catch{return true;}},{timeout:10000}).toBe(true);
+   expect(await readFile(denied,'utf8')).toContain('STATE_CONFLICT');
+   await expect(panel).toContainText('최근 실행기 진단',{timeout:15000});await expect(panel).toContainText('HTTP 409');
+ }finally{live.kill('SIGTERM');await new Promise<void>(resolve=>{if(live.exitCode!==null)resolve();else{live.once('exit',()=>resolve());setTimeout(()=>{live.kill('SIGKILL');resolve()},5000).unref();}});}
+
 });

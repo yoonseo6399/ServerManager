@@ -347,7 +347,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             }
             if(restartForUpdate()) kotlin.system.exitProcess(75)
             tryReplaceHost()
-            send(RunnerMessage("heartbeat",version=version()));sable.heartbeat()
+            send(RunnerMessage("heartbeat",version=version()));sable.heartbeat();sendHandoffReports()
             if(now-lastRuntimeReport>=30_000)workers.submit {reportRuntime()}
             val resident=hosted
             if(resident==null)directRelay.tick()
@@ -601,6 +601,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 if(connection.get()!==webSocket){webSocket.request(1);return CompletableFuture.completedFuture(null)}
                 runCatching { mapper.readValue<RunnerMessage>(raw) }.getOrNull()?.let { message ->
                     when(message.type) {
+                        "handoff-report-ack" -> if(message.instanceId!=null && message.token!=null && runCatching {UUID.fromString(message.instanceId).toString()==message.instanceId}.getOrDefault(false))runCatching {RunnerHandoffReports.acknowledge(instanceRoot(message.instanceId),message.token)}
                         "sable-config" -> {sable.enabled=message.state=="ON"}
                         "runtime-refresh" -> workers.submit {reportRuntime(rescan=true)}
                         "sable-registered" -> message.token?.let {sableRegistrations[it]?.complete(message.state=="OK")}
@@ -701,6 +702,22 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 runCatching { socket.close() }
                 send(RunnerMessage("closed",instanceId=instanceId,streamId=streamId))
             }
+        }
+    }
+    private fun sendHandoffReports() {
+        if(sessionToken==null)return
+        home.resolve("instances").takeIf {it.isDirectory(LinkOption.NOFOLLOW_LINKS)}?.listDirectoryEntries()?.filter {it.isDirectory(LinkOption.NOFOLLOW_LINKS)}?.forEach {dir->
+            runCatching {RunnerHandoffReports.queued(dir)?.let {send(RunnerMessage("handoff-report",instanceId=dir.name,detail=mapper.writeValueAsString(it)))}}
+        }
+    }
+    private fun recordHandoffFailure(id:String,phase:String,e:Exception) {
+        runCatching {
+            val game=runCatching {when {processes[id]?.isAlive==true->"TRACKED_RUNNING";orphanAlive(id)->"ORPHAN_RUNNING";else->"NOT_OBSERVED"}}.getOrDefault("UNKNOWN")
+            val code=Regex("HTTP ([1-5][0-9]{2})").find(e.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+            val failure=when {e is RetryTransfer->"RETRY";e is java.io.IOException->"IO_FAILURE";e is IllegalStateException || e is IllegalArgumentException->"STATE_CONFLICT";else->"UNCLASSIFIED"}
+            val report=RunnerHandoffReport(UUID.randomUUID().toString(),System.currentTimeMillis(),phase,failure,code,game,
+                runCatching {dirty(id).exists()}.getOrNull(),runCatching {snapshots(id).list().size}.getOrNull())
+            RunnerHandoffReports.queue(instanceRoot(id),report)
         }
     }
     private class RetryTransfer(message:String):java.io.IOException(message)
@@ -1152,6 +1169,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 }
             }
         } catch(e:Exception) {
+            recordHandoffFailure(id,"STOPPED_COPY",e)
             // Runtime state belongs to the current game; background failures must not turn it into SYNC_FAILED.
             if(dirty(id).exists() && processes[id]?.isAlive!=true) {
                 send(RunnerMessage("file-progress",id,detail=mapper.writeValueAsString(FolderImportProgress("FAILED",message="종료 복사본 준비 실패: "+e.message.orEmpty().take(300)))))
@@ -1223,6 +1241,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 send(RunnerMessage("state",id,"STOPPED",version(),"동기화 OFF · 원본 파일은 현재 실행기에 있습니다"))
             }
         } catch(e:Exception) {
+            recordHandoffFailure(id,"SYNC_OFF",e)
             val message=e.message.orEmpty().take(300)
             if(dirty(id).exists()){
                 send(RunnerMessage("file-progress",id,detail=mapper.writeValueAsString(FolderImportProgress("FAILED",message=message))))
@@ -1265,6 +1284,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             dirty(id).deleteIfExists()
             send(RunnerMessage("state",id,"STOPPED",version(),"서버 파일 인계 완료"))
         } catch(e:Exception) {
+            recordHandoffFailure(id,"LEGACY_UPLOAD",e)
             send(RunnerMessage("file-progress",id,detail=mapper.writeValueAsString(FolderImportProgress(if(e is RetryTransfer)"RETRYING" else "FAILED",message=e.message.orEmpty().take(500)))))
             send(RunnerMessage("state",id,"SYNC_FAILED",version(),e.message?.take(300) ?: "서버 파일 인계 실패"))
         }

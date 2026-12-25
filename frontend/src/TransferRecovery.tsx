@@ -1,7 +1,8 @@
 import {useEffect,useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
-type Recovery={transferId:string|null;runnerState:string;managerState:string;snapshotQueued:boolean;resetAllowed:boolean;reason:string;alert:string|null;observedAt:string;bytes:number|null;lastProgressAt:string|null};
+type RunnerReport={receivedAt:number;report:{observedAt:number;phase:string;failure:string;httpStatus:number|null;gameObservation:string;dirtyMarker:boolean|null;stoppedCopies:number|null}};
+type Recovery={transferId:string|null;runnerState:string;managerState:string;snapshotQueued:boolean;resetAllowed:boolean;reason:string;alert:string|null;observedAt:string;bytes:number|null;lastProgressAt:string|null;runnerReport:RunnerReport|null};
 type Alert={instanceId:string;name:string;status:Recovery};
 const labels:Record<string,string>={
  LEGACY_SNAPSHOT_CONFLICT:'기존 전송과 새 종료 복사본 충돌', RUNNER_OFFLINE:'실행기 통신 끊김 (절전·전원 종료·네트워크 등 실제 원인 미확인)',TRANSFER_ERROR:'파일 인계 오류 또는 재시도 대기',NO_PROGRESS:'미완료 파일의 수신 진전 없음',CORRUPT_TRANSFER_RECORD:'전송 기록 손상 또는 불일치',CORRUPT_SNAPSHOT_QUEUE:'종료 복사본 대기열 확인 필요',
@@ -24,6 +25,7 @@ export function TransferRecoveryPanel({id,onChanged}:{id:string;onChanged:()=>Pr
  return <section className="member" aria-label="파일 인계 복구" data-testid="transfer-recovery"><h3>파일 인계 복구</h3><p>전송 충돌이나 중단을 검사합니다. 초기화는 이전 임시 전송만 보존하고 접수된 원본 복사본의 재시도를 허용합니다. 게임 상태를 강제로 변경하지 않습니다.</p>
  {status?.alert&&<p role="alert" className="error-banner">{label(status.alert)}</p>}
  {status&&<p className="muted">실행기: {status.runnerState==='ONLINE'?'온라인':status.runnerState==='OFFLINE_CAUSE_UNKNOWN'?'오프라인 (원인 미확인)':'상태 확인 중'} · 관리 상태: {status.managerState} · 종료 복사본: {status.snapshotQueued?'대기 중':'확인된 대기 없음'}{status.lastProgressAt?` · 최근 전송 진전: ${new Date(status.lastProgressAt).toLocaleString()}`:''}</p>}
+ {status?.runnerReport&&<p className="muted">최근 실행기 진단 (관측: {new Date(status.runnerReport.report.observedAt).toLocaleString()}, 관리 서버 수신: {new Date(status.runnerReport.receivedAt).toLocaleString()}): {status.runnerReport.report.phase} · {status.runnerReport.report.failure}{status.runnerReport.report.httpStatus&&` · HTTP ${status.runnerReport.report.httpStatus}`} · 프로세스 관측 {status.runnerReport.report.gameObservation} · 미인계 표시 {String(status.runnerReport.report.dirtyMarker)} · 종료 복사본 {status.runnerReport.report.stoppedCopies??"확인 불가"}</p>}
  {error&&<p role="alert" className="error-banner">{error}</p>}{notice&&<p role="status">{notice}</p>}<p role="status">{status?label(status.reason):'전송 복구 조건 확인 중'}</p>
  <button disabled={busy||!status?.resetAllowed} onClick={()=>setConfirming(status?.transferId||null)}>전송 상태 초기화</button>
  {confirming&&<div className="member" aria-label="초기화 확인"><p>이전 전송 캐시만 복구 보관함에 보존합니다. 서버 월드, 원본 복사본 및 실행 기록은 삭제하지 않습니다.</p><button disabled={busy||!status?.resetAllowed||status.transferId!==confirming} onClick={()=>void reset()}>보존하고 재시도</button> <button onClick={()=>setConfirming(null)}>취소</button></div>}</section>;

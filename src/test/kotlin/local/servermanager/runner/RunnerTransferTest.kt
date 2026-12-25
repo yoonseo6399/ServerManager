@@ -18,6 +18,8 @@ class RunnerTransferTest {
         val profile=temp.resolve("instance");val snapshot=java.util.UUID.randomUUID().toString()
         `when`(manager.snapshotHead("instance","runner")).thenReturn(snapshot)
         manager.runtime("instance").state="UNKNOWN"
+        assertFails {transfer.begin("runner","instance",legacy,resumeProtocol=1)}
+        assertFails {transfer.commit("runner","instance",prior.transferId)}
         source.resolve("world.dat").writeText("new snapshot")
         val fresh=FileInventory.collect(source).let {(f,d)->RunnerFileManifest(f,d)}
         val plan=transfer.begin("runner","instance",fresh,resumeProtocol=1,generation=snapshot)
@@ -71,6 +73,11 @@ class RunnerTransferTest {
         val manifest=FileInventory.collect(source).let {(f,d)->RunnerFileManifest(f,d)}
         val old=transfer.begin("runner","instance",manifest,resumeProtocol=1)
         transfer.upload("runner","instance",old.transferId,"world",0,"ol".toByteArray())
+        // Older persisted descriptors omit the optional timestamp. Re-reading must remain deterministic.
+        val record=temp.resolve("instance/runner-transfer/${old.transferId}.pending.json")
+        val mapper=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
+        val stored=mapper.readTree(record.readText()) as com.fasterxml.jackson.databind.node.ObjectNode
+        stored.remove("createdAt");record.writeText(mapper.writeValueAsString(stored))
         val generation=java.util.UUID.randomUUID().toString()
         `when`(manager.snapshotHead("instance","runner")).thenReturn(generation)
         val restarted=RunnerTransfer(manager,registry);val plan=restarted.begin("runner","instance",manifest,resumeProtocol=1,generation=generation)

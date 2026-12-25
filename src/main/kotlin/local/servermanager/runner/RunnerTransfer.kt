@@ -26,8 +26,8 @@ data class RunnerTransferBegin(val manifest:RunnerFileManifest,val importRequest
 data class RunnerTransferPlan(val transferId:String,val changedFiles:Set<String>,val offsets:Map<String,Long> = emptyMap(),val completedFiles:Int=0,val completedBytes:Long=0,val totalFiles:Int=0,val totalBytes:Long=0)
 private data class StoredTransfer(val generation:String?=null,val protocol:Int=1,val runnerId:String,val instanceId:String,val context:String,val manifest:RunnerFileManifest,val before:RunnerFileManifest,val importRequest:String?,val createdAt:Long=System.currentTimeMillis())
 private data class TransferReceipt(val runnerId:String,val instanceId:String,val context:String,val importRequest:String?,val generation:String?=null)
-data class TransferRecoveryStatus(val transferId:String?=null,val runnerState:String="UNKNOWN",val managerState:String="UNKNOWN",val snapshotQueued:Boolean=false,val resetAllowed:Boolean=false,val reason:String="NO_PENDING_TRANSFER",val alert:String?=null,val observedAt:String=Instant.now().toString(),val bytes:Long?=null,val lastProgressAt:String?=null)
-private data class RecoveryCandidate(val cache:Path,val record:Path,val saved:StoredTransfer,val transferId:String)
+data class TransferRecoveryStatus(val transferId:String?=null,val runnerState:String="UNKNOWN",val managerState:String="UNKNOWN",val snapshotQueued:Boolean=false,val resetAllowed:Boolean=false,val reason:String="NO_PENDING_TRANSFER",val alert:String?=null,val observedAt:String=Instant.now().toString(),val bytes:Long?=null,val lastProgressAt:String?=null,val runnerReport:ReceivedHandoffReport?=null)
+private data class RecoveryCandidate(val cache:Path,val record:Path,val saved:StoredTransfer,val transferId:String,val recordDigest:String)
 private data class PendingTransfer(val id:String,val runnerId:String,val instanceId:String,val manifest:RunnerFileManifest,val changed:Set<String>,val folder:Path,
     val before:RunnerFileManifest,val importRequest:String?=null,val generation:String?=null,
     val progress:MutableMap<String,Long> = mutableMapOf(),@Volatile var bytes:Long=0,var files:Int=0,
@@ -51,13 +51,15 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
         val records=entries.filter {it.name.endsWith(".pending.json")}
         check(records.size==1) {"전송 기록이 하나로 확정되지 않았습니다"}
         val file=records.single();require(file.isRegularFile(NOFOLLOW_LINKS) && file.fileSize()<=64*1024*1024)
-        val saved=mapper.readValue<StoredTransfer>(file.toFile())
+        val recordBytes=file.readBytes();require(recordBytes.size<=64*1024*1024)
+        val saved=mapper.readValue<StoredTransfer>(recordBytes).copy(createdAt=0)
+        val recordDigest=java.security.MessageDigest.getInstance("SHA-256").digest(recordBytes).let {java.util.Base64.getEncoder().encodeToString(it)}
         val transfer=file.name.removeSuffix(".pending.json");require(UUID.fromString(transfer).toString()==transfer)
         val folder=root.resolve(transfer)
         require(entries.toSet()==setOf(file,folder) && folder.isDirectory(NOFOLLOW_LINKS) && !Files.isSymbolicLink(folder)) {"알 수 없는 전송 캐시가 있습니다"}
         require(saved.protocol==1 && saved.instanceId==id && saved.context==manager.profileDir(id).toAbsolutePath().toString()) {"전송 기록이 현재 서버와 다릅니다"}
         require(!receipt(id,transfer).exists(NOFOLLOW_LINKS)) {"완료 영수증이 존재합니다. 기존 전송을 먼저 확인하세요"}
-        return RecoveryCandidate(root,file,saved,transfer)
+        return RecoveryCandidate(root,file,saved,transfer,recordDigest)
     }
     private fun canPreserve(id:String,c:RecoveryCandidate,head:String?):String? {
         val profile=manager.profileDir(id);val r=manager.runtime(id)
@@ -123,7 +125,7 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
     }
     fun recoveryStatus(id:String,taskBusy:Boolean=false):TransferRecoveryStatus {
         val gate=lock(id).readLock();if(!gate.tryLock())return TransferRecoveryStatus(reason="TRANSFER_BUSY")
-        try{return recoveryView(id,taskBusy)}finally{gate.unlock()}
+        try{return recoveryView(id,taskBusy).copy(runnerReport=RunnerHandoffReports.latest(manager.profileDir(id))?.takeIf {it.runnerId==manager.instance(id).runnerId})}finally{gate.unlock()}
     }
     fun reset(id:String,expectedTransferId:String):String {
         val gate=lock(id).writeLock();check(gate.tryLock()) {"전송 작업이 진행 중입니다"}

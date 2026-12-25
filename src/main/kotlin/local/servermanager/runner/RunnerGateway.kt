@@ -230,6 +230,14 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         val event=runCatching { mapper.readValue<RunnerMessage>(message.payload) }.getOrNull() ?: return
         if(directRelay?.core?.onRunnerMessage(id,event)==true)return
         when(event.type) {
+            "handoff-report" -> event.instanceId?.let {instance->
+                if(registry.active(id)?.allowedInstanceIds?.contains(instance)==true && event.detail!=null && event.detail.length<=4096)runCatching {
+                    require(manager.instance(instance).runnerId==id)
+                    val report=mapper.readValue<RunnerHandoffReport>(event.detail).validated()
+                    if(RunnerHandoffReports.receive(manager.profileDir(instance),id,report))manager.runtime(instance).event("system","실행기 인계 진단 보고서: ${report.phase} / ${report.failure}"+(report.httpStatus?.let {" HTTP $it"} ?: ""))
+                    send(id,RunnerMessage("handoff-report-ack",instanceId=instance,token=report.reportId))
+                }
+            }
             "workspace-capability" -> {val caps=event.detail.orEmpty().split(',');if("LOG_VIEW_V2" in caps)extendedLogRunners.add(id)else extendedLogRunners.remove(id);if("RUNTIME_UPDATE_V1" in caps)runtimeUpdateRunners.add(id)else runtimeUpdateRunners.remove(id);if(event.state=="LIVE_FILES_V1" && registry.active(id)!=null)liveFileRunners.add(id)else liveFileRunners.remove(id)}
             "restart-capability" -> restartCapability(id,event)
             "runtime-capability" -> if(event.state=="JAVA_SELECT_V1" && registry.active(id)!=null && (event.detail?.length ?: 0)<=64*1024)
