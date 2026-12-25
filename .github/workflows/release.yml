@@ -86,13 +86,28 @@ jobs:
       - run: npm ci --prefix frontend && npm run build --prefix frontend
       - name: Prepare pinned official YouTube dependencies
         run: python3 scripts/prepare-youtube-source.py
+      - name: Verify runtime security and pinned supplier
+        run: python3 scripts/test-runtime-security.py
+      - name: Diagnose loopback connect behavior
+        run: |
+          python3 - <<'PYTHON'
+          import socket
+          with socket.socket() as probe:
+              probe.bind(("127.0.0.1", 0))
+              local = probe.getsockname()
+              probe.settimeout(2)
+              try:
+                  probe.connect(local)
+                  probe.sendall(b"self-connect fixture")
+                  print("Loopback self-connect reproduced:", probe.recv(20) == b"self-connect fixture")
+              except OSError as error:
+                  print("Loopback self-connect not reproduced:", type(error).__name__)
+          PYTHON
       - name: Full backend suite
         if: ${{ !inputs.skip_full_tests }}
         run: ./gradlew test --no-daemon -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.compiler.execution.strategy=in-process --max-workers=2
       - name: Build release JAR
         run: ./gradlew bootJar --no-daemon
-      - name: Verify runtime security and pinned supplier
-        run: python3 scripts/test-runtime-security.py
       - run: python3 scripts/test-runner-setup.py
       - name: Sign and verify the manager-only update manifest
         env:

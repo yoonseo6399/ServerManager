@@ -25,7 +25,7 @@ class TcpRelayPeerTest {
                 Socket("127.0.0.1",port).use {client->client.soTimeout=5000;client.getOutputStream().write(bytes);assertContentEquals(bytes,client.getInputStream().readNBytes(bytes.size))}
                 echo.get(5,TimeUnit.SECONDS)
                 ingress.listen(null)
-                assertFails {Socket("127.0.0.1",port).close()}
+                assertLoopbackListenerClosed(port)
             } finally {ingress.close();central.close();pool.shutdownNow()}
         }
     }

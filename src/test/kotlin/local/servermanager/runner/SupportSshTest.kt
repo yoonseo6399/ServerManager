@@ -95,7 +95,7 @@ class SupportSshTest {
                     support.stop(runner)
                     assertEquals("CLOSED",support.status(runner)["stage"])
                 }
-                assertFails {Socket("127.0.0.1",status["port"] as Int).close()}
+                assertLoopbackListenerClosed(status["port"] as Int)
             }
             val expiring=support.start(runner,SupportSshRequest(PublicKeyEntry.toString(allowed.public),1))
             val starts=org.mockito.ArgumentCaptor.forClass(RunnerMessage::class.java)
@@ -107,7 +107,7 @@ class SupportSshTest {
                 val end=System.nanoTime()+Duration.ofSeconds(12).toNanos()
                 while(support.status(runner)["stage"]!="RECONNECTING"){check(System.nanoTime()<end);Thread.sleep(50)}
                 support.stop(runner)
-                assertFails {Socket("127.0.0.1",expiring["port"] as Int).close()}
+                assertLoopbackListenerClosed(expiring["port"] as Int)
             }
             val api=SupportSshApi(support,context.getBean(AuditLog::class.java))
             assertFails {api.start(runner,SupportSshRequest(PublicKeyEntry.toString(allowed.public)),MockHttpServletRequest())}

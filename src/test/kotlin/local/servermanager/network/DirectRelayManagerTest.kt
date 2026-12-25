@@ -227,7 +227,7 @@ class DirectRelayManagerTest {
         // Even a forged/forced remote config is ignored by the runner itself.
         w.relay.role.onMessage(RunnerMessage("drp-relay-config",detail=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().writeValueAsString(
             RelayHostConfig(true,w.relay.id,java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32)),w.h.gamePort,w.secure,RelayPolicy(5,emptyMap(),emptyList())))))
-        assertFailsWith<java.net.ConnectException> {Socket("127.0.0.1",w.secure).close()}
+        assertLoopbackListenerClosed(w.secure)
         val view=w.h.manager.view().relays.single {it.runnerId==w.relay.id}.let {it}
         assertFalse(view.consentAllowed);assertFalse(view.active)
     }
@@ -264,10 +264,10 @@ class DirectRelayManagerTest {
         val live=player(w.h.gamePort);assertTrue(roundTrip(live,"hello"))
         w.relay.consent.set(false,"local-revoke");w.relay.role.tick()
         assertTrue(runCatching {live.getOutputStream().write(1);live.getInputStream().read()}.getOrDefault(-1)<0,"live stream must end when consent is withdrawn")
-        Socket().use {s->assertFailsWith<java.net.SocketException> {s.connect(InetSocketAddress("127.0.0.1",w.h.gamePort),1000)}}
+        assertLoopbackListenerClosed(w.h.gamePort)
         w.h.pump();enable(w) // owner tries again
         w.h.pump();Thread.sleep(300)
-        Socket().use {s->assertFailsWith<java.net.SocketException> {s.connect(InetSocketAddress("127.0.0.1",w.h.gamePort),1000)}}
+        assertLoopbackListenerClosed(w.h.gamePort)
         val view=w.h.manager.view().relays.single {it.runnerId==w.relay.id}
         assertFalse(view.consentAllowed);assertFalse(view.active);assertFalse(view.ready)
         // Granting again restores service without any remote step beyond the existing configuration.
