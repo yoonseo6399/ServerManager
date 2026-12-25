@@ -6,6 +6,7 @@ import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -20,21 +21,43 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
     fun streamCount()=streams.size
     private val workers=Executors.newCachedThreadPool()
     @Volatile private var listener:ServerSocket?=null
+    // The accept gate is independent of the serialized control methods. A control thread
+    // can wait for the old accept task without deadlocking an already accepted socket.
+    private val listenerGate=Any()
+    private var acceptTask:Future<*>?=null
     @Volatile private var closed=false
+    private fun stopListener() {
+        synchronized(listenerGate) {
+            val old=listener
+            listener=null
+            old?.close()
+        }
+        val task=acceptTask ?: return
+        try {
+            // On Linux, ServerSocket.close() may return before a blocked native accept
+            // releases its socket reference. Do not report OFF/rebind until it has exited.
+            task.get(3,TimeUnit.SECONDS)
+        } catch(e:InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IllegalStateException("TCP relay listener shutdown interrupted",e)
+        } finally {
+            if(task.isDone)acceptTask=null
+        }
+    }
     @Synchronized fun listen(port:Int?) {
         check(!closed)
         require(port==null || port in 1024..65535)
         if(listener?.localPort==port && listener?.isClosed==false)return
-        listener?.close();listener=null
-        streams.keys.toList().forEach {end(it,true)}
+        try {stopListener()}
+        finally {streams.keys.toList().forEach {end(it,true)}}
         if(port==null)return
         val server=ServerSocket()
         try {server.bind(InetSocketAddress("0.0.0.0",port),32)} catch(e:Exception) {server.close();throw e}
-        listener=server
-        workers.submit {
+        synchronized(listenerGate) {listener=server}
+        acceptTask=workers.submit {
             while(!closed && listener===server) {
                 val socket=runCatching {server.accept()}.getOrNull() ?: break
-                synchronized(this) {
+                synchronized(listenerGate) {
                     if(closed || listener!==server || !slots.tryAcquire())socket.close()
                     else {
                         val id=ids.getAndDecrement()
@@ -82,7 +105,8 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
     }
     @Synchronized override fun close() {
         if(closed)return
-        closed=true;runCatching {listener?.close()};listener=null
-        streams.keys.toList().forEach {end(it)};workers.shutdownNow()
+        closed=true
+        try {stopListener()}
+        finally {streams.keys.toList().forEach {end(it)};workers.shutdownNow()}
     }
 }

@@ -29,6 +29,24 @@ class TcpRelayPeerTest {
             } finally {ingress.close();central.close();pool.shutdownNow()}
         }
     }
+    @Test @Timeout(25) fun `disable and close wait for native accept exit before returning`() {
+        val peer=TcpRelayPeer({true},{_,_,_->true})
+        val port=ServerSocket(0).use {it.localPort}
+        peer.use {
+            repeat(256) {
+                peer.listen(port)
+                // Give the accept worker a chance to enter native accept, then disable.
+                if(it%2==0)Thread.sleep(1)
+                peer.listen(null)
+                assertLoopbackListenerClosed(port)
+                assertFalse(peer.busy())
+            }
+            peer.listen(port)
+            Thread.sleep(2)
+            peer.close()
+            assertLoopbackListenerClosed(port)
+        }
+    }
     @Test @Timeout(10) fun `unknown streams cannot write and occupied ports fail without closing another listener`() {
         val peer=TcpRelayPeer({true},{_,_,_->true})
         ServerSocket(0).use {occupied->
