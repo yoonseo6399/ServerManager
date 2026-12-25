@@ -1,7 +1,7 @@
-name: Signed Edward manager handoff recovery candidate
+name: Signed ServerManager beta.59 candidate (Linux)
 on:
   push:
-    branches: ['ci/edward-manager-beta58-handoff-signed']
+    branches: ['ci/infinity-beta59-linux-signed']
   workflow_dispatch:
     inputs:
       skip_full_tests:
@@ -66,13 +66,14 @@ jobs:
           }
   release:
     needs: windows-runtime-upgrade
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -80,8 +81,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Validate release version
         run: |
-          test "$GITHUB_REF" = refs/heads/ci/edward-manager-beta58-handoff-signed
-          test "$(cat VERSION)" = 0.7.0-beta.58
+          test "$GITHUB_REF" = refs/heads/ci/infinity-beta59-linux-signed
+          test "$(cat VERSION)" = 0.7.0-beta.59
       - run: npm ci --prefix frontend && npm run build --prefix frontend
       - name: Prepare pinned official YouTube dependencies
         run: python3 scripts/prepare-youtube-source.py
@@ -93,27 +94,38 @@ jobs:
       - name: Verify runtime security and pinned supplier
         run: python3 scripts/test-runtime-security.py
       - run: python3 scripts/test-runner-setup.py
-      - run: python3 scripts/package-macos.py
-      - run: python3 scripts/package-runner.py
-      - name: Verify isolated bootstrap after packaging
-        run: python3 scripts/test-bootstrap.py
-      - name: Sign update manifest
+      - name: Sign and verify the manager-only update manifest
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        shell: bash
         run: |
+          set -euo pipefail
           umask 077
           test -n "$UPDATE_SIGNING_KEY"
-          export UPDATE_SIGNING_KEY_FILE="$RUNNER_TEMP/update-key.der"
-          python3 -c 'import os,base64,pathlib; pathlib.Path(os.environ["UPDATE_SIGNING_KEY_FILE"]).write_bytes(base64.b64decode(os.environ["UPDATE_SIGNING_KEY"],validate=True))'
-          python3 scripts/prepare-release.py
-          rm -f "$UPDATE_SIGNING_KEY_FILE"
-      - name: Retain signed Edward candidate without publishing a release
-        if: github.ref == 'refs/heads/ci/edward-manager-beta58-handoff-signed'
+          key="$(mktemp "$RUNNER_TEMP/infinity-update.XXXXXX.der")"
+          trap 'rm -f "$key"' EXIT
+          python3 -c 'import os,base64,pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["UPDATE_SIGNING_KEY"],validate=True))' "$key"
+          unset UPDATE_SIGNING_KEY
+          mkdir -p dist
+          cp build/libs/server-manager-0.7.0-beta.59.jar dist/
+          python3 - <<'MANIFEST'
+          import hashlib,pathlib
+          jar=pathlib.Path('dist/server-manager-0.7.0-beta.59.jar')
+          manifest=f'protocol=1\nversion=0.7.0-beta.59\nfile={jar.name}\nsize={jar.stat().st_size}\nsha256={hashlib.sha256(jar.read_bytes()).hexdigest()}\n'
+          pathlib.Path('dist/update.properties').write_text(manifest,encoding='ascii')
+          MANIFEST
+          "$JAVA_HOME/bin/java" packaging/bootstrap/SignRelease.java "$key" dist/update.properties dist/update.sig
+          openssl pkeyutl -verify -pubin -inkey src/main/resources/update-public-key.der -keyform DER -rawin -in dist/update.properties -sigfile dist/update.sig
+          (cd dist && sha256sum server-manager-0.7.0-beta.59.jar update.properties update.sig > SHA256SUMS && sha256sum -c SHA256SUMS)
+          test "$(unzip -p dist/server-manager-0.7.0-beta.59.jar BOOT-INF/classes/app-version.txt | tr -d '\r\n')" = 0.7.0-beta.59
+          cmp <(unzip -p dist/server-manager-0.7.0-beta.59.jar BOOT-INF/classes/update-public-key.der) src/main/resources/update-public-key.der
+      - name: Retain signed Infinity recovery candidate without publishing a release
+        if: github.ref == 'refs/heads/ci/infinity-beta59-linux-signed'
         uses: actions/upload-artifact@v4
         with:
-          name: edward-manager-beta58-handoff-signed
+          name: infinity-manager-beta59-linux-signed
           path: |
-            dist/server-manager-0.7.0-beta.58.jar
+            dist/server-manager-0.7.0-beta.59.jar
             dist/update.properties
             dist/update.sig
             dist/SHA256SUMS
