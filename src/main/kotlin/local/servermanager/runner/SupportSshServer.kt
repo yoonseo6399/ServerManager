@@ -15,10 +15,10 @@ import java.security.PublicKey
 import java.time.Duration
 
 data class SupportSshRequest(val publicKey:String,val minutes:Int=30)
-data class SupportSshCommand(val sessionId:String,val publicKey:String,val validForMillis:Long)
+data class SupportSshCommand(val sessionId:String,val publicKey:String,val validForMillis:Long,@get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) val standing:Boolean=false,@get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val consentId:String?=null)
 
 /** An ephemeral SSH identity; never installs a system service or changes authorized_keys. */
-class SupportSshServer(publicKey:String,private val expiresAt:Long,home:Path):AutoCloseable {
+class SupportSshServer(publicKey:String,@Volatile private var expiresAt:Long,home:Path):AutoCloseable {
     companion object {
         fun parseKey(text:String):PublicKey {
             require(text.length in 40..8192 && !text.contains('\n') && !text.contains('\r')) {"OpenSSH 공개키 한 줄을 입력하세요"}
@@ -55,6 +55,10 @@ class SupportSshServer(publicKey:String,private val expiresAt:Long,home:Path):Au
         }
         server.properties["support.runner.home"]=home.toAbsolutePath().toString()
         server.start()
+    }
+    fun renew(validForMillis:Long){
+        require(validForMillis in 1..Duration.ofMinutes(30).toMillis());check(System.currentTimeMillis()<expiresAt)
+        expiresAt=System.currentTimeMillis()+validForMillis
     }
     override fun close(){server.stop(true)}
 }

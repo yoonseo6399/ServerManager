@@ -16,13 +16,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Each SSH connection gets a fresh transport. The grant and its host key survive transport loss. */
-class SupportSshClient(private val home:Path,private val managerUrl:String):AutoCloseable {
+class SupportSshClient(private val home:Path,private val managerUrl:String,private val consent:()->StandingSshConsent?={null}):AutoCloseable {
     private val scheduler=Executors.newScheduledThreadPool(2) {r->Thread(r,"support-ssh-timer").apply {isDaemon=true}}
     private val worker=Executors.newSingleThreadExecutor {r->Thread(r,"support-ssh-pump").apply {isDaemon=true}}
     private val client by lazy {HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()}
     private var active:Grant?=null
+    init {scheduler.scheduleAtFixedRate({synchronized(this){val grant=active;if(grant?.standing==true && !grant.consentValid())stop(grant.id)}},1,1,TimeUnit.SECONDS)}
 
     @Synchronized fun start(command:SupportSshCommand,runnerId:String,token:()->String?) {
+        if(command.standing)check(command.consentId!=null && consent()?.let {it.fingerprint==standingFingerprint(command.publicKey) && it.consentId==command.consentId}==true) {"실행기의 상시 SSH 동의가 없습니다"}
         stop()
         check(System.getenv("RUNNER_SUPPORT_SSH_DISABLED")!="true") {"실행기에서 SSH 진단을 차단했습니다"}
         require(UUID.fromString(command.sessionId).toString()==command.sessionId)
@@ -39,11 +41,21 @@ class SupportSshClient(private val home:Path,private val managerUrl:String):Auto
         if(sessionId==null || active?.id==sessionId){active?.close();active=null}
     }
 
+    @Synchronized fun stopStanding(){active?.takeIf {it.standing}?.let {stop(it.id)}}
+    @Synchronized fun renewStanding(id:String,validForMillis:Long){
+        val grant=active?.takeIf {it.standing && it.id==id} ?: return
+        if(!grant.consentValid()){stop(id);return}
+        runCatching {grant.renew(validForMillis)}.onFailure {stop(id)}
+    }
     override fun close(){stop();scheduler.shutdownNow();worker.shutdownNow()}
 
     private inner class Grant(command:SupportSshCommand,val runnerId:String,val token:()->String?,val uri:URI):AutoCloseable {
         val id=command.sessionId
-        val deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(command.validForMillis)
+        val standing=command.standing
+        private val expectedFingerprint=standingFingerprint(command.publicKey)
+        private val expectedConsent=command.consentId
+        fun consentValid()=!standing || consent()?.let {it.fingerprint==expectedFingerprint && it.consentId==expectedConsent}==true && token()!=null
+        @Volatile var deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(command.validForMillis)
         val server=SupportSshServer(command.publicKey,System.currentTimeMillis()+command.validForMillis,home)
         val closed=AtomicBoolean()
         val current=AtomicReference<Transport?>()
@@ -53,12 +65,21 @@ class SupportSshClient(private val home:Path,private val managerUrl:String):Auto
         @Volatile var expiry:ScheduledFuture<*>?=null
 
         fun start(){
-            expiry=scheduler.schedule({close()},maxOf(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS)
+            scheduleExpiry()
             connect()
+        }
+        @Synchronized private fun scheduleExpiry(){
+            expiry?.cancel(false)
+            expiry=scheduler.schedule({synchronized(this){if(System.nanoTime()>=deadline)close()}},maxOf(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS)
+        }
+        @Synchronized fun renew(validForMillis:Long){
+            require(standing && consentValid() && validForMillis in 1..Duration.ofMinutes(30).toMillis())
+            check(!closed.get() && System.nanoTime()<deadline)
+            server.renew(validForMillis);deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(validForMillis);scheduleExpiry()
         }
 
         fun connect(){
-            if(closed.get() || System.nanoTime()>=deadline)return
+            if(closed.get() || System.nanoTime()>=deadline || !consentValid())return
             val session=token() ?: error("실행기 연결이 없습니다")
             val link=Transport(this)
             if(!current.compareAndSet(null,link))return
@@ -74,7 +95,7 @@ class SupportSshClient(private val home:Path,private val managerUrl:String):Auto
         }
 
         fun retry(){
-            if(closed.get() || System.nanoTime()>=deadline)return
+            if(closed.get() || System.nanoTime()>=deadline || !consentValid())return
             scheduler.schedule({
                 if(token()==null)retry()
                 else runCatching {connect()}

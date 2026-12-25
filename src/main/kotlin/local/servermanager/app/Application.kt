@@ -61,8 +61,20 @@ fun main(args: Array<String>) {
         GameHostMain.run(java.nio.file.Path.of(home).toAbsolutePath().normalize(),RunnerAgent.version())
         return
     }
-    if(args.any { it=="--runner" || it=="--runner-pair" || it=="--runner-status" || it.startsWith("--runner-relay-consent=") }) {
+    if(args.any { it=="--runner" || it=="--runner-pair" || it=="--runner-status" || it.startsWith("--runner-relay-consent=") || it.startsWith("--runner-standing-ssh-consent=") }) {
         RunnerMain.run(args)
+        return
+    }
+    if(args.any {it.startsWith("--manager-standing-ssh-info=")}) {
+        val id=args.first {it.startsWith("--manager-standing-ssh-info=")}.substringAfter('=')
+        val root=java.nio.file.Path.of(System.getenv("SERVER_MANAGER_DATA") ?: ".local-data").toAbsolutePath()
+        val stdout=System.out
+        // SSH provider logging must not pollute the local machine-readable CLI result.
+        System.setOut(System.err)
+        try {
+            val info=StandingSshStore(root,false).localInfo(id) ?: error("허용된 실행기의 현재 루프백 SSH 연결을 확인할 수 없습니다.")
+            stdout.println(com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().writeValueAsString(info))
+        }finally {System.setOut(stdout)}
         return
     }
     if(args.contains("--recover-owner")) {

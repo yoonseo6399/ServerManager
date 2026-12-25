@@ -209,9 +209,10 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         tcpRelays.remove(id)?.close()
         liveFileRunners.remove(id);runtimeUpdateRunners.remove(id);runtimeReports.remove(id);extendedLogRunners.remove(id);extendedLlmRunners.remove(id);restartRunners.remove(id);llmRunners.remove(id);agentLlmRunners.remove(id);streamingLlmRunners.remove(id);budgetLlmRunners.remove(id);strataLlmRunners.remove(id);piLlmRunners.remove(id);memoryLlmRunners.remove(id);llmAnswered.remove(id)
         registry.tcpRelayCapability(id,false)
-        registry.connected(id)
+        registry.connected(id);standingConsents.remove(id)
         directRelay?.core?.onDisconnect(id) // Consent/capability must come from this authenticated connection.
         sessions.put(id,session)?.takeIf { it!==session }?.let { previous ->
+            standingSshDisconnected?.invoke(id,previous)
             sockets.values.filter {it.runnerId==id}.forEach {closeStream(it,false)}
             manager.remoteDisconnected(id)
             previous.close(CloseStatus.NORMAL)
@@ -230,6 +231,11 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         val event=runCatching { mapper.readValue<RunnerMessage>(message.payload) }.getOrNull() ?: return
         if(directRelay?.core?.onRunnerMessage(id,event)==true)return
         when(event.type) {
+            "standing-ssh-consent" -> {
+                val fingerprint=event.detail?.takeIf {it.matches(Regex("SHA256:[A-Za-z0-9+/]{43}"))}
+                val consentId=event.token?.takeIf {runCatching {standingId(it)}.isSuccess}
+                if(fingerprint!=null && consentId!=null)standingConsents[id]=StandingConsent(session,fingerprint,consentId,System.nanoTime()) else standingConsents.remove(id)
+            }
             "handoff-report" -> event.instanceId?.let {instance->
                 if(registry.active(id)?.allowedInstanceIds?.contains(instance)==true && event.detail!=null && event.detail.length<=4096)runCatching {
                     require(manager.instance(instance).runnerId==id)
@@ -360,6 +366,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         val id=session.attributes["runnerId"] as? String ?: return
         if(session.attributes["sableUdp"]==true){if(udpSessions.remove(id,session)){udpOutboxes.remove(id)?.close();sable.removeRunner(id)};return}
         if(sessions.remove(id,session)) {
+            standingConsents.remove(id);standingSshDisconnected?.invoke(id,session)
             tcpRelays.remove(id)?.close()
             udpOutboxes.remove(id)?.close();udpSessions.remove(id)?.let {runCatching {it.close()}};sable.removeRunner(id)
             tokens.remove(id);registry.disconnected(id);manager.remoteDisconnected(id);directRelay?.core?.onDisconnect(id)
@@ -373,6 +380,13 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         if(version!=null){SignedUpdates.compare(version,"0.0.0");check(registry.releaseSelectionSupported(id));if(allowRollback)check(registry.rollbackSupported(id))}
         return connected(id) && send(id,RunnerMessage("update-request",detail=if(pause) "PAUSE_TRANSFER" else "WHEN_IDLE",command=version,state=if(allowRollback)"STABLE_ROLLBACK" else if(allowPrerelease)"BETA_OK" else null))
     }
+    private data class StandingConsent(val connection:WebSocketSession,val fingerprint:String,val consentId:String,val observed:Long)
+    private val standingConsents=ConcurrentHashMap<String,StandingConsent>()
+    @Volatile var standingSshDisconnected:((String,WebSocketSession)->Unit)?=null
+    private fun currentStandingConsent(id:String)=standingConsents[id]?.takeIf {connected(id) && sessions[id]===it.connection && System.nanoTime()-it.observed<java.util.concurrent.TimeUnit.SECONDS.toNanos(25)}
+    fun standingSshConsent(id:String):String?=currentStandingConsent(id)?.fingerprint
+    fun standingSshConsentId(id:String):String?=currentStandingConsent(id)?.consentId
+    fun standingSshConnection(id:String):WebSocketSession?=sessions[id]?.takeIf {connected(id)}
     fun connected(id:String)=sessions[id]?.isOpen==true && registry.online(id)
     fun permitsInstance(id:String,instance:String)=registry.active(id)?.allowedInstanceIds?.contains(instance)==true
     fun authorized(id:String,token:String?):Boolean = token!=null && registry.active(id)!=null && connected(id) &&

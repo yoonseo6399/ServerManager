@@ -60,6 +60,11 @@ Windows x64, Mac Intel·Apple Silicon 지원. 관리자 권한은 요청하지 �
 기존 등록·월드·설정은 ~/.servermanager-runner에 유지됩니다.
 실행 중인 실행기는 설치기가 강제 종료하지 않습니다. 게임을 정상 종료하고 실행기를 종료한 뒤 재설치하세요.
 개발 빌드는 Apple 공증 / Windows Authenticode 서명이 없습니다. 조직 정책이 차단하면 관리자에게 문의하세요.
+상시 내부 SSH (선택, 기본 OFF): 실행기 설치자가 동일 실행기 계정으로
+standing-ssh-consent.command allow 접속자.pub (Mac) 또는 standing-ssh-consent.cmd allow 접속자.pub (Windows)
+를 실행하고 표시된 공개키 지문을 직접 확인하여 동의합니다. 관리 웹 소유자가 같은 공개키를 별도로 승인해야 연결됩니다.
+이후 수동 세션 발급은 필요 없고 관리 서버 루프백에서만 접근합니다. 추가 관리자 권한은 요청하지 않습니다.
+철회/조회: 같은 스크립트에 revoke 또는 status를 전달하세요.
 CLI 도움말: install.command --help / install.cmd --help
 ''',encoding='utf-8')
 

@@ -65,6 +65,7 @@ object RunnerMain {
         when {
             "--runner-pair" in args -> pair(args)
             args.any {it.startsWith("--runner-relay-consent=")} -> relayConsent(args.first {it.startsWith("--runner-relay-consent=")}.substringAfter('='))
+            args.any {it.startsWith("--runner-standing-ssh-consent=")} -> standingSshConsent(args)
             "--runner-status" in args -> {
                 val identity=if(identityFile.exists()) mapper.readValue<RunnerIdentity>(identityFile.readText()) else null
                 println(identity?.let { "${it.name} (${it.id}) · ${it.managerUrl}" } ?: "등록되지 않은 실행기")
@@ -108,6 +109,24 @@ object RunnerMain {
             else -> error("allow, revoke, status 중 하나를 지정하세요")
         }
         println("관리 웹 소유자의 게임 중계 사용 허용 (TCP / Sable UDP): "+(if(state.allowed)"허용" else "허용 안 함")+" (출처: "+state.source+(state.migratedFrom?.let {", 이전된 기존 설정: $it"} ?: "")+(if(state.environmentLocked)", 환경변수로 고정" else "")+")")
+    }
+    private fun standingSshConsent(args:Array<String>) {
+        val identity=mapper.readValue<RunnerIdentity>(identityFile.readText())
+        val store=StandingSshConsentStore(home,identity.id,identity.managerUrl)
+        when(args.first {it.startsWith("--runner-standing-ssh-consent=")}.substringAfter('=')){
+            "allow" -> {
+                val path=Path.of(args.firstOrNull {it.startsWith("--public-key-file=")}?.substringAfter('=') ?: error("--public-key-file=경로가 필요합니다"))
+                require(path.isRegularFile(LinkOption.NOFOLLOW_LINKS) && path.fileSize()<=8192)
+                val key=path.readText().trim();val fp=standingFingerprint(key)
+                println("관리 서버 ${identity.managerUrl} · 실행기 ${identity.name}: 지정 공개키 $fp 에 이 실행기 계정의 셸 접근을 상시 허용합니다. 관리자 권한을 추가하지 않으며 철회할 수 있습니다.")
+                println("동의하려면 ALLOW $fp 를 입력하세요.")
+                require(System.`in`.bufferedReader().readLine()?.trim()=="ALLOW $fp") {"동의하지 않았습니다."}
+                println("상시 SSH 동의 저장: "+store.allow(key))
+            }
+            "revoke" -> {store.revoke();println("상시 SSH 동의 철회")}
+            "status" -> println(store.fingerprint() ?: "상시 SSH 허용 안 됨")
+            else -> error("allow, revoke, status 중 하나를 지정하세요")
+        }
     }
     private fun pair(args:Array<String>) {
         val url=args.firstOrNull { it.startsWith("--manager-url=") }?.substringAfter('=')?.trimEnd('/') ?: error("--manager-url=https://관리주소 를 지정하세요")
@@ -186,7 +205,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         workers.submit {try{task.run()}finally{llmTasks.remove(key,task)}}
     }
     @Volatile private var tcpRelay:TcpRelayPeer?=null
-    private val supportSsh=SupportSshClient(home,identity.managerUrl)
+    private val standingSshConsent=StandingSshConsentStore(home,identity.id,identity.managerUrl)
+    private val supportSsh=SupportSshClient(home,identity.managerUrl,standingSshConsent::read)
     @Volatile private var sessionToken:String?=null
     /** Direct relay (DRP1) survives manager disconnects; only local consent withdrawal or process exit tears it down. */
     @Volatile private var directSable=false
@@ -347,7 +367,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             }
             if(restartForUpdate()) kotlin.system.exitProcess(75)
             tryReplaceHost()
-            send(RunnerMessage("heartbeat",version=version()));sable.heartbeat();sendHandoffReports()
+            send(RunnerMessage("heartbeat",version=version()));sable.heartbeat();sendHandoffReports();standingSshConsent.read().let {send(RunnerMessage("standing-ssh-consent",detail=it?.fingerprint,token=it?.consentId))}
             if(now-lastRuntimeReport>=30_000)workers.submit {reportRuntime()}
             val resident=hosted
             if(resident==null)directRelay.tick()
@@ -379,7 +399,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         }
         sable.disconnect();streamInstances.clear();sableRegistrations.values.forEach {it.complete(false)};sableRegistrations.clear()
         tcpRelay?.close();tcpRelay=null
-        sessionToken=null;connection.set(null)
+        sessionToken=null;connection.set(null);supportSsh.stopStanding()
         gameStreams.values.forEach { runCatching { it.close() } };gameStreams.clear()
     }
     private fun reportUpdate(){send(RunnerMessage("update-status",detail=mapper.writeValueAsString(updater?.status() ?: RunnerUpdateStatus("UNSUPPORTED"))))}
@@ -628,8 +648,9 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                         "llm-cancel" -> message.token?.let {llmTasks.remove(it)?.cancel(true)}
                         "run-token" -> if(message.instanceId!=null && message.pid!=null && message.token!=null)adoptRunToken(message.instanceId,message.pid,message.token)
                         "workspace" -> if(message.instanceId!=null && message.token!=null && message.detail!=null)workers.submit {workspace(message.instanceId,message.token,message.detail)}
-                        "support-ssh-start" -> if(message.detail!=null)workers.submit {runCatching {supportSsh.start(mapper.readValue<SupportSshCommand>(message.detail),identity.id){sessionToken}}.onFailure {System.err.println("SSH 진단 연결 실패: "+it.javaClass.simpleName)}}
+                        "support-ssh-start" -> if(message.detail!=null){val expected=sessionToken;workers.submit {if(expected!=null && sessionToken==expected)runCatching {supportSsh.start(mapper.readValue<SupportSshCommand>(message.detail),identity.id){sessionToken}}.onFailure {System.err.println("SSH 진단 연결 실패: "+it.javaClass.simpleName)}}}
                         "support-ssh-stop" -> message.token?.let {supportSsh.stop(it)}
+                        "support-ssh-renew" -> message.token?.let {supportSsh.renewStanding(it,message.detail?.toLongOrNull() ?: 0)}
                         "install" -> if(message.instanceId!=null && message.token!=null && message.detail!=null)workers.submit {installServer(message.instanceId,message.token,message.detail)}
                         "start" -> if(message.instanceId!=null && message.detail!=null) workers.submit { beginStart(message.instanceId,message.detail) }
                         "import-folder" -> if(message.instanceId!=null && message.detail!=null && message.token!=null)workers.submit {importFolder(message.instanceId,message.detail,message.token)}
