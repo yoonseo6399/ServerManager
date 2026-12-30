@@ -1,13 +1,14 @@
-import {useEffect,useState} from 'react';
+import {useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
+import {useFirstLoad} from './connection';
 type Config={provider:string;credentialRef:string;model:string;reasoning:string;parallelism:number;maxTurns:number;tokenBudget:number};
 type View={config:Config;keyConfigured:boolean;keys:{id:string;project:string;enabled:boolean}[]};
 export function MainAgentSettings(){
  const auth=useAuth();const [view,setView]=useState<View|null>(null),[config,setConfig]=useState<Config>({provider:'OPENAI',credentialRef:'pool:*',model:'gpt-6.1-sol',reasoning:'medium',parallelism:3,maxTurns:12,tokenBudget:120000});
  const [key,setKey]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  async function load(){const result=await api<View>('/admin/main-agent');setView(result);setConfig(result.config);}
- useEffect(()=>{load().catch(e=>setError(e.message));},[]);
+ useFirstLoad(load,setError);
  async function save(){setBusy(true);setError('');try{
   const send=()=>api('/admin/main-agent','PUT',{config,key:key.trim()||null});
   try{await send();}catch(e){if(!(e instanceof ApiError)||e.status!==428)throw e;await auth.login(true);await send();}

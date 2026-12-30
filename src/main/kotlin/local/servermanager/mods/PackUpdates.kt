@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.*
 import org.springframework.web.multipart.MultipartFile
 import java.io.InputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.UUID
@@ -182,8 +183,17 @@ class PackUpdates(private val manager:ServerManager,private val importer:MrpackI
     @Scheduled(fixedDelay=3600000) @Synchronized fun cleanup() {
         if(!directory.exists())return
         val active=prepared.values.filter {it.status.phase in setOf("PREPARING","APPLYING","READY")}.map {it.dir}.toSet()
-        directory.listDirectoryEntries().filter {it.isDirectory() && it !in active && !it.resolve("backup").exists() && Files.getLastModifiedTime(it).toMillis()<System.currentTimeMillis()-86400000}.forEach {it.toFile().deleteRecursively()}
+        directory.listDirectoryEntries().filter {it.isDirectory(LinkOption.NOFOLLOW_LINKS) && it !in active && Files.getLastModifiedTime(it).toMillis()<System.currentTimeMillis()-86400000}.forEach {dir->
+            // The backup of an applied update stays, but the pack and its unpacked copy are only needed while it is applied.
+            if(!dir.resolve("backup").exists())dir.deleteTree() else if(!needsRepair(dir))listOf("pack.mrpack","stage","sources.json").forEach {dir.resolve(it).deleteTree()}
+        }
     }
+    /** An update that was cut off or could not be rolled back still holds its marker at the server; its files are needed to repair that server. */
+    private fun needsRepair(dir:Path):Boolean = runCatching {
+        val id=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readTree(dir.resolve("update.json").readText()).path("instanceId").asText()
+        val marker=manager.root.resolve(id).resolve("import.pending")
+        id.isEmpty() || marker.exists() && marker.readText().trim()=="pack-update:${dir.name}"
+    }.getOrDefault(true)
     @PreDestroy fun close(){executor.shutdownNow()}
 }
 

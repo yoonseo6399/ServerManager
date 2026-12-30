@@ -14,7 +14,7 @@ import kotlin.test.*
 
 class RunnerReleaseSelectionTest {
     @TempDir lateinit var home:Path
-    private fun fixture(current:String,target:String,rollback:Boolean=false,bad:Boolean=false):Pair<RunnerUpdater,MutableList<URI>> {
+    private fun fixture(current:String,target:String,rollback:Boolean=false,bad:Boolean=false,recovery:Boolean=false):Pair<RunnerUpdater,MutableList<URI>> {
         val keys=KeyPairGenerator.getInstance("Ed25519").generateKeyPair();val jar="disposable signed $target".toByteArray()
         val hash=MessageDigest.getInstance("SHA-256").digest(jar).joinToString(""){"%02x".format(it)}
         val manifest="protocol=1\nversion=$target\nfile=server-manager-$target.jar\nsize=${jar.size}\nsha256=$hash\n".toByteArray()
@@ -27,7 +27,7 @@ class RunnerReleaseSelectionTest {
             @Suppress("UNCHECKED_CAST") val response=mock(HttpResponse::class.java) as HttpResponse<InputStream>
             `when`(response.statusCode()).thenReturn(200);`when`(response.body()).thenReturn(bytes.inputStream());response
         }.`when`(client).send(any(HttpRequest::class.java) ?: HttpRequest.newBuilder(URI("https://github.com")).build(),any<HttpResponse.BodyHandler<InputStream>>() ?: HttpResponse.BodyHandlers.ofInputStream())
-        return RunnerUpdater(home,current,client,keys.public.encoded,rollback) to calls
+        return RunnerUpdater(home,current,client,keys.public.encoded,rollback,recovery) to calls
     }
     @Test fun `stable runner ignores automatic beta but manual consent downloads exact beta and preserves it`() {
         val (updater,calls)=fixture("0.6.2","0.7.0-beta.2")
@@ -52,5 +52,38 @@ class RunnerReleaseSelectionTest {
         assertTrue(UpdateRollback.approved(home,"0.6.2","0.7.0-beta.2",true));assertFalse(UpdateRollback.approved(home,"0.6.1","0.7.0-beta.2",true));assertFalse(UpdateRollback.approved(home,"0.6.2","0.7.0-beta.2",false))
         assertFails {UpdateRollback.stageConsent(home,"0.7.0-beta.1","0.7.0-beta.2",true,true)}
         assertFails {UpdateRollback.stageConsent(home,"0.5.1","0.7.0-beta.2",true,true)}
+    }
+    @Test fun legacyHoldRequiresVerifiedRetry() {
+        val from="0.7.0-beta.54";val to="0.7.0-beta.59"
+        val (service,calls)=fixture(from,to,recovery=true)
+        val failed=home.resolve("failed-update-version.txt")
+        val updates=home.resolve("updates")
+        service.install(to,true)
+        updates.resolve("pending.txt").deleteExisting();failed.writeText(to)
+        service.check();assertFalse(service.pending());assertEquals("LEGACY",service.status().recovery?.block)
+        service.install(to,true);assertFalse(service.pending())
+        assertFails {service.retryVerified(to,false,false)}
+        assertFails {service.retryVerified("0.7.0-beta.60",true,false)}
+        val (old,_)=fixture(from,to)
+        assertFails {old.retryVerified(to,true,false)}
+        service.retryVerified(to,true,false)
+        assertTrue(service.pending());assertEquals(to,updates.resolve("retry-approved.txt").readText())
+        assertEquals(to,failed.readText(),"only a successful trial can retire the legacy hold")
+        assertEquals(1,calls.count {it.path.endsWith(".jar")})
+    }
+    @Test fun retryNeverRepairsOrOverridesChangedPackage() {
+        val to="0.7.0-beta.59";val (service,calls)=fixture("0.7.0-beta.54",to,recovery=true)
+        val updates=home.resolve("updates")
+        service.install(to,true);updates.resolve("pending.txt").deleteExisting()
+        home.resolve("failed-update-version.txt").writeText(to)
+        val jar=updates.resolve("$to/server-manager-$to.jar");val original=jar.readBytes()
+        jar.writeBytes(original.reversedArray())
+        assertFails {service.retryVerified(to,true,false)}
+        assertEquals("REJECTED",service.status().recovery?.block)
+        assertEquals("HASH_MISMATCH",service.status().recovery?.rejection)
+        assertFalse(service.pending());assertFalse(updates.resolve("retry-approved.txt").exists())
+        jar.writeBytes(original)
+        assertFails {service.retryVerified(to,true,false)}
+        assertEquals(1,calls.count {it.path.endsWith(".jar")})
     }
 }

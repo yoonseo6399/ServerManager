@@ -81,8 +81,9 @@ public final class RunnerSetup {
     static void bindFolder(Path data,Binding binding)throws Exception {
         Files.createDirectories(data);
         try(FileChannel setup=FileChannel.open(data.resolve("setup.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);FileLock setupLock=setup.tryLock();
-            FileChannel runner=FileChannel.open(data.resolve("runner.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);FileLock runnerLock=runner.tryLock()) {
-            if(setupLock==null || runnerLock==null)throw new IOException("실행기와 다른 설치 창을 먼저 종료하세요. 실행 중에는 서버 폴더를 변경할 수 없습니다.");
+            FileChannel runner=FileChannel.open(data.resolve("runner.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);FileLock runnerLock=runner.tryLock();
+            FileChannel controller=FileChannel.open(data.resolve("controller.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);FileLock controlLock=controller.tryLock()) {
+            if(setupLock==null || runnerLock==null || controlLock==null)throw new IOException("실행기와 다른 설치 창을 먼저 종료하세요. 실행 중에는 서버 폴더를 변경할 수 없습니다.");
             Path folder=binding.path();Path normalized=data.toRealPath();
             if(folder.startsWith(normalized) || normalized.startsWith(folder))throw new IOException("서버 폴더와 실행기 등록 데이터는 분리하세요.");
             Path root=data.resolve("instances");Files.createDirectories(root);
@@ -138,6 +139,8 @@ public final class RunnerSetup {
         return root.resolve("runtimes/"+arch+"/Contents/Home/bin/java");
     }
     interface Services {
+        /** Ends the resident game host, or throws and leaves everything as it is. */
+        default void endHost(Path source,Path data) throws Exception {}
         void configure(Path target, Path home, boolean autostart) throws Exception;
         void start(Path target, Path home) throws Exception;
     }
@@ -178,10 +181,12 @@ public final class RunnerSetup {
             if(Files.isDirectory(instances))try(var children=Files.list(instances)) {
                 if(children.anyMatch(path->Files.exists(path.resolve("dirty"))))throw new IOException("실행 중이거나 파일 인계를 마치지 않은 서버가 있습니다. 정상 종료·인계를 완료한 뒤 설치하세요.");
             }
-            try(FileChannel runner=FileChannel.open(data.resolve("runner.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);FileLock runnerLock=runner.tryLock()) {
-                if(runnerLock==null) throw new IOException("실행기가 이미 대기 중입니다. 게임을 정상 종료하고 실행기를 종료한 뒤 설치하세요. 기존 등록은 유지됩니다.");
+            try(FileChannel runner=FileChannel.open(data.resolve("runner.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);FileLock runnerLock=runner.tryLock();
+            FileChannel controller=FileChannel.open(data.resolve("controller.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);FileLock controlLock=controller.tryLock()) {
+                if(runnerLock==null || controlLock==null) throw new IOException("실행기가 이미 대기 중입니다. 게임을 정상 종료하고 실행기를 종료한 뒤 설치하세요. 종료 방법은 '먼저 읽어주세요.txt'에 있습니다. 기존 등록은 유지됩니다.");
                 if(Files.isSymbolicLink(destination) || (Files.exists(destination) && (!Files.isRegularFile(destination.resolve("runner-bootstrap.jar")) || !Files.isRegularFile(destination.resolve("version.txt")))))
                     throw new IOException("설치 위치에 다른 파일이 있습니다. 기존 폴더를 확인하세요.");
+                services.endHost(source,data);
                 Path stage=Files.createTempDirectory(destination.getParent(),".runner-install-");
                 Path backup=destination.resolveSibling(".runner-backup-"+UUID.randomUUID()); boolean replaced=false, hadOld=false;
                 try {
@@ -241,6 +246,17 @@ public final class RunnerSetup {
             if(!label.matches("local\\.servermanager\\.runner(?:\\.test-[a-z0-9-]+)?")) throw new IllegalArgumentException("Invalid service label");
             this.label=label;
         }
+        /**
+         * The host outlives the runner and uses the Java of the folder that is replaced now. Left alive, it could not start any game
+         * afterwards, and Windows would not even let the folder be moved. The next start of the runner brings a new one.
+         */
+        public void endHost(Path source,Path data)throws Exception {
+            if(!Files.exists(data.resolve("host/endpoint.json")))return;
+            Process p=new ProcessBuilder(java(source,false).toString(),"-jar",source.resolve("server-manager.jar").toString(),"--end-idle-game-host","--host-home="+data).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            String reason="HOST_TIMEOUT";
+            if(p.waitFor(60,TimeUnit.SECONDS)) {if(p.exitValue()==0)return;reason=new String(p.getInputStream().readNBytes(200),StandardCharsets.UTF_8).trim();} else p.destroyForcibly();
+            throw new IOException("게임 상주 서비스를 종료하지 못해 설치하지 않았습니다 ("+reason+"). 이 컴퓨터를 거치는 게임·중계 접속이 끝난 뒤 다시 설치하세요. 계속되면 컴퓨터를 다시 시작하세요. 기존 설치는 그대로입니다.");
+        }
         public void configure(Path target,Path data,boolean auto)throws Exception {
             if(WINDOWS) {
                 String script="""
@@ -264,7 +280,7 @@ public final class RunnerSetup {
             } else {
                 Path plist=Path.of(System.getProperty("user.home"),"Library/LaunchAgents/"+label+".plist");
                 Files.createDirectories(plist.getParent());
-                // Holding runner.lock proves the installed supervisor has no live child.
+                // Both the supervisor and the independent controller lease are held during installation.
                 // Unload an inactive old job so OFF also takes effect in this login session.
                 String uid=new String(new ProcessBuilder("/usr/bin/id","-u").start().getInputStream().readAllBytes(),StandardCharsets.UTF_8).trim();
                 Process unload=new ProcessBuilder("/bin/launchctl","bootout","gui/"+uid+"/"+label).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();

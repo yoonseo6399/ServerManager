@@ -17,7 +17,7 @@ test('registered pending and offline runners remain visible; first selection is 
  await page.goto('/#network');
  const first=page.getByRole('combobox',{name:'최초 중계 실행기'});
  await expect(first).toBeVisible();await expect(first.getByRole('option',{name:'Pending · 상태 보고 대기 / 업데이트 확인'})).toHaveAttribute('disabled','');
- await expect(first.getByRole('option',{name:'Offline · 오프라인'})).toHaveAttribute('disabled','');await expect(first.getByRole('option',{name:'Denied · 로컬 허용 필요'})).toHaveAttribute('disabled','');
+ await expect(first.getByRole('option',{name:'Offline · 오프라인'})).toHaveAttribute('disabled','');await expect(first.getByRole('option',{name:'Denied · 중계 허용 꺼짐'})).toHaveAttribute('disabled','');
  await expect(page.getByLabel('공유 게임 접속 포트')).toContainText('6700');await expect(page.getByLabel('실행기 연결 포트',{exact:true})).toHaveValue('6400');
  await page.getByLabel('직접 중계 사용',{exact:true}).check();await expect(page.getByRole('button',{name:'변경 사항 저장',exact:true})).toBeDisabled();
  await first.selectOption('Mac Mini');await page.waitForTimeout(2200);await expect(first).toHaveValue('Mac Mini');

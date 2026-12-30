@@ -52,12 +52,18 @@ interface LocalGameLauncher {
     /** A still-running game owned by the host, for re-attachment after a controller update. */
     fun adopt(id:String,afterSeq:Long=0):Process?
     fun adoptable():List<String>
+    /** Games that ended while no controller was attached. The host refuses to start such a server again until its exit is [released]. */
+    fun exited():List<HostInstanceStatus> =emptyList()
     fun released(id:String,pid:Long)
 }
 
 class HostedGames(private val home:Path,private val controllerId:String,private val spawn:()->Boolean,
-        private val retryMillis:Long=15000,private val minHost:Int=1):LocalGameLauncher,AutoCloseable {
+        private val retryMillis:Long=15000,private val minHost:Int=1,private val renewTo:String?=null):LocalGameLauncher,AutoCloseable {
     @Volatile private var client:GameHostClient?=null
+    /** The latest process of each server handed to the control layer. A new connection takes over the ones still running. */
+    private val followed=java.util.concurrent.ConcurrentHashMap<String,HostedProcess>()
+    private var follower:Thread?=null
+    @Volatile private var closed=false
     @Volatile private var relayOutput:(String)->Unit={}
     @Volatile var lastError:String?=null;private set
     @Synchronized fun connection():GameHostClient? {
@@ -65,24 +71,63 @@ class HostedGames(private val home:Path,private val controllerId:String,private 
         client=null
         return try {
             if(GameHostClient.readEndpoint(home)==null || !reachable())spawn()
-            GameHostClient.connect(home,controllerId,minHost=minHost,retryMillis=retryMillis).also {it.onRelay=relayOutput;client=it;lastError=null}
+            GameHostClient.connect(home,controllerId,minHost=minHost,retryMillis=retryMillis).also {next->
+                next.onRelay=relayOutput;client=next;lastError=null
+                followed.values.filter {it.isAlive}.forEach {process->runCatching {next.resume(process)}}
+            }
         } catch(e:Exception) {lastError=(e.message ?: e.javaClass.simpleName).take(200);null}
+    }
+    private fun follow(process:HostedProcess):HostedProcess {
+        followed[process.id]=process
+        synchronized(followed) {if(follower==null && !closed)follower=Thread({keepFollowing()},"game-host-follow").apply {isDaemon=true;start()}}
+        return process
+    }
+    /**
+     * Nothing else asks for a connection while a server simply runs. Without this, losing the connection once would hide that
+     * server's console and exit until the control layer restarts.
+     */
+    private fun keepFollowing() {
+        while(!closed) {
+            try {Thread.sleep(2000)} catch(_:InterruptedException){return}
+            runCatching {
+                val running=followed.values.filter {it.isAlive}
+                if(running.isEmpty())return@runCatching
+                // A host that is up but does not accept us yet still knows how its games ended, so nothing is concluded without it.
+                val current=client?.takeIf {!it.disconnected} ?: if(reachable())connection() ?: return@runCatching else null
+                running.filter {it.client!==current}.forEach {it.finishIfGone()}
+            }
+        }
     }
     private fun reachable():Boolean {
         val endpoint=GameHostClient.readEndpoint(home) ?: return false
         return runCatching {java.net.Socket().use {it.connect(java.net.InetSocketAddress("127.0.0.1",endpoint.port),1000)};true}.getOrDefault(false)
     }
     var onConsole:(String,Long,String)->Unit={_,_,_->}
-    override fun launch(id:String,command:List<String>,dir:Path,env:Map<String,String>,port:Int?):Process? {
-        val c=connection() ?: return null
-        c.onConsole=onConsole
-        val result=c.start(id,command,dir,env,port)
-        check(!result.duplicate) {"이미 상주 서비스가 이 서버의 프로세스를 소유하고 있습니다 (PID ${result.process.pid()})"}
-        return result.process
+    /** With [renewTo], an idle host of another version or on a replaced Java is exchanged before the next game starts. One with games is kept. */
+    private fun renewed(current:GameHostClient):GameHostClient {
+        if(renewTo==null || !current.outdated(renewTo))return current
+        if(!HostLifecycle.replaceIdleHost(home,current).done){runCatching {current.cancelReplacement()};return current}
+        return connection() ?: throw java.io.IOException("상주 서비스를 다시 시작하지 못했습니다: $lastError")
     }
-    override fun adopt(id:String,afterSeq:Long):Process? {val c=connection() ?: return null;c.onConsole=onConsole;return c.adopt(id,afterSeq)}
+    override fun launch(id:String,command:List<String>,dir:Path,env:Map<String,String>,port:Int?):Process? {
+        val c=renewed(connection() ?: return null)
+        c.onConsole=onConsole
+        // An acknowledgement sent on a failing connection is lost, and the host then refuses every later start of this server.
+        followed[id]?.takeIf {!it.isAlive}?.let {ended->runCatching {c.ackExit(id,ended.pid())}}
+        val result=try {c.start(id,command,dir,env,port)} catch(e:java.io.IOException) {
+            // A refusal is definite, a missing answer is not: the game may have started and must not run unwatched.
+            if(e is GameHostRejected)throw e
+            return adopt(id,0) ?: throw e
+        }
+        check(!result.duplicate) {"이미 상주 서비스가 이 서버의 프로세스를 소유하고 있습니다 (PID ${result.process.pid()})"}
+        return follow(result.process)
+    }
+    override fun exited():List<HostInstanceStatus> {val c=connection() ?: return emptyList();return runCatching {c.status().filter {!it.alive && !it.exitAcked && (it.exitCode!=null || !it.managed)}}.getOrDefault(emptyList())}
+    override fun adopt(id:String,afterSeq:Long):Process? {val c=connection() ?: return null;c.onConsole=onConsole;return c.adopt(id,afterSeq)?.let(::follow)}
     override fun adoptable():List<String> {val c=connection() ?: return emptyList();return runCatching {c.status().filter {it.managed && it.alive}.map {it.id}}.getOrDefault(emptyList())}
     override fun released(id:String,pid:Long){runCatching {client?.ackExit(id,pid)}}
+    fun acknowledgeExactExit(proof:HostedExitProof):Boolean=(connection() ?: error("상주 서비스 연결 필요")).ackExactExit(proof.instanceId,proof.pid,proof.startMillis,proof.exitCode)
+    fun verifiedHostStatus():List<HostInstanceStatus> = (connection() ?: error("상주 서비스 상태를 확인하지 못했습니다")).status()
     fun hostStatus():List<HostInstanceStatus> =runCatching {connection()?.status()}.getOrNull() ?: emptyList()
     /** Relay control traffic goes to the role that lives in the host; manager-bound output comes back through [onRelay]. */
     fun relayForward(json:String):Boolean=connection()?.relayForward(json) ?: false
@@ -92,8 +137,9 @@ class HostedGames(private val home:Path,private val controllerId:String,private 
     fun reservedUdpPorts():Set<Int> = (connection() ?: error("상주 서비스에 연결하지 못했습니다")).reservedUdpPorts()
     fun hostProtocol():Int?=client?.takeIf {!it.disconnected}?.hostProtocol
     fun hostVersion():String?=client?.takeIf {!it.disconnected}?.hostVersion
+    fun outdated(version:String):Boolean=client?.takeIf {!it.disconnected}?.outdated(version)==true
     /** Detaches the controller. Games keep running; this is what an update or a shutdown must call. */
-    override fun close(){client?.close();client=null}
+    override fun close(){closed=true;synchronized(followed){follower?.interrupt()};client?.close();client=null}
 }
 
 object GameHostMain {
@@ -149,7 +195,7 @@ object GameHostMain {
      * Starts the host so that it outlives the process (and login-task job) that launched it.
      * macOS: an independent transient launchd job (not a child of the controller job). Windows: a WMI-created process, which is not part of a Task Scheduler job.
      */
-    fun spawnDetached(home:Path,javaBin:String,jar:String,windows:Boolean,extraEnv:Map<String,String> =emptyMap()):Boolean {
+    fun spawnDetached(home:Path,javaBin:String,jar:String,windows:Boolean,extraEnv:Map<String,String> =emptyMap(),waitMillis:Long=30000):Boolean {
         home.createDirectories()
         val log=home.resolve("host.log")
         val args=listOf(javaBin,"-jar",jar,"--game-host")
@@ -179,9 +225,17 @@ object GameHostMain {
         builder.environment().putAll(extraEnv)
         builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD)
         val process=builder.start()
-        if(!process.waitFor(20,java.util.concurrent.TimeUnit.SECONDS))return false
-        if(process.exitValue()!=0)return false
-        return waitForEndpoint(home,previousPid,expectedVersion)
+        val started=process.waitFor(20,java.util.concurrent.TimeUnit.SECONDS) && process.exitValue()==0 && waitForEndpoint(home,previousPid,expectedVersion,waitMillis)
+        if(!started && mac)discardFailedLaunch(home)
+        return started
+    }
+    /** launchd restarts a submitted job for ever, so one whose host never came up must not stay behind. A running host or game is left alone. */
+    private fun discardFailedLaunch(home:Path) {
+        if(HostLifecycle.endpointHostMayBeAlive(home) || HostLifecycle.liveGames(home).isNotEmpty())return
+        runCatching {
+            val remove=ProcessBuilder("/bin/launchctl","remove",launchLabel(home)).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+            if(!remove.waitFor(5,java.util.concurrent.TimeUnit.SECONDS))remove.destroyForcibly()
+        }
     }
 }
 
@@ -202,7 +256,7 @@ class HostedLocalGamesService(private val manager:ServerManager) {
         if(state.mode!="SERVICE")return
         val windows=System.getProperty("os.name").startsWith("Windows")
         val java=Path.of(System.getProperty("java.home"),"bin",if(windows)"java.exe" else "java").toString()
-        val hosted=HostedGames(home,"desktop-manager",{GameHostMain.spawnDetached(home,java,jar,windows)})
+        val hosted=HostedGames(home,"desktop-manager",{GameHostMain.spawnDetached(home,java,jar,windows)},renewTo=RunnerAgent.version())
         if(hosted.connection()==null){
             check(HostLifecycle.liveGames(home).isEmpty() && !HostLifecycle.endpointHostMayBeAlive(home)) {"실행 중인 게임의 상주 서비스에 재접속하지 못했습니다. 새 버전 시작을 중단합니다."}
             modeState=store.fallback("상주 서비스를 시작하지 못해 이전 방식으로 실행합니다: ${hosted.lastError}")

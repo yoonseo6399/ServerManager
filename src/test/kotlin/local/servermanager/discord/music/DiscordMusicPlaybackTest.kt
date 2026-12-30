@@ -226,6 +226,29 @@ class DiscordMusicPlaybackTest {
         playback.close()
     }
 
+    @Test fun `music has sound again after Discord's library restored a lost voice connection by itself`() {
+        val rig=Rig();val playback=DiscordMusicPlayback(rig.manager)
+        val (guild,channel)=rig.guild("12345678901234567")
+        rig.load(playback,guild,channel,"one") {it.trackLoaded(rig.track("One"))}
+        val connection=ArgumentCaptor.forClass(net.dv8tion.jda.api.audio.hooks.ConnectionListener::class.java)
+        verify(guild.audioManager).setConnectionListener(connection.capture())
+        connection.value.onStatusChange(net.dv8tion.jda.api.audio.hooks.ConnectionStatus.ERROR_CONNECTION_TIMEOUT)
+        assertNull(playback.channelId(guild.id));verify(rig.players.single()).destroy()
+        // The library is back in the channel, still with the sound of the session that is gone.
+        `when`(guild.audioManager.connectedChannel).thenReturn(channel as net.dv8tion.jda.api.entities.channel.unions.AudioChannelUnion)
+        rig.load(playback,guild,channel,"two") {it.trackLoaded(rig.track("Two"))}
+        val sound=ArgumentCaptor.forClass(AudioSendHandler::class.java)
+        verify(guild.audioManager,atLeastOnce()).setSendingHandler(sound.capture())
+        val frame=mock(AudioFrame::class.java);`when`(frame.data).thenReturn(byteArrayOf(7))
+        `when`(rig.players.last().provide()).thenReturn(frame)
+        assertTrue(sound.value.canProvide(),"the new session must be the one that is heard")
+        assertEquals(channel.id,playback.channelId(guild.id))
+        verify(guild.audioManager,times(1)).openAudioConnection(channel)
+        assertContains(playback.join(guild,channel),"이미")
+        verify(guild.audioManager,times(2)).setSendingHandler(any())
+        playback.close()
+    }
+
     @Test fun `previous returns to prior track and preserves interrupted current track first in queue`() {
         val rig=Rig();val playback=DiscordMusicPlayback(rig.manager)
         val (guild,channel)=rig.guild("12345678901234567")

@@ -32,6 +32,7 @@ data class MemoryCapacity(val totalMb: Long, val freeMb: Long, val reservedMb: L
     val source:String="LOCAL",val runnerId:String?=null,val reportedAt:Long?=null)
 data class ServerSignal(val instanceId:String, val kind:String, val detail:String, val exit:ServerExit?=null, val error:DiscordErrorSummary?=null,val startActor:StartActor?=null)
 interface RemoteController {
+    fun online(instance:Instance):Boolean=true
     fun workspace(instance:Instance,request:WorkspaceRequest):com.fasterxml.jackson.databind.JsonNode {error("실행기를 업데이트하세요")}
     fun supportsWorkspace(instance:Instance):Boolean=false
     fun supportsRuntimeUpdate(instance:Instance):Boolean=false
@@ -59,6 +60,8 @@ interface RemoteController {
 
 class RuntimeState {
     @Volatile var process: Process? = null
+    /** The process whose exit is being handled, so the console reader and a restart waiting for it cannot both do it. */
+    internal var finishing:Process?=null
     @Volatile var recoveringFiles=false
     var state = "NEW"
     var seq = 0L
@@ -113,6 +116,9 @@ class ServerManager {
     private val mapper = jacksonObjectMapper()
     private val instances = ConcurrentHashMap<String, Instance>()
     private val runtimes = ConcurrentHashMap<String, RuntimeState>()
+    private val unreadable = ConcurrentHashMap<String, String>()
+    /** Server folders that could not be loaded, with the reason. They still exist: nothing that belongs to them may be cleaned up. */
+    fun unreadableServers():Map<String,String> = unreadable.toSortedMap()
     private val workers = Executors.newCachedThreadPool()
     private val http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(java.time.Duration.ofSeconds(20)).build()
     private val catalog by lazy { VersionCatalog(root.resolve("neoforge-versions.json")) }
@@ -158,8 +164,8 @@ class ServerManager {
     }
     init {
         root.createDirectories()
-        Files.list(root).use { dirs -> dirs.filter { it.resolve("instance.json").exists() }.forEach {
-            val instance: Instance = mapper.readValue(it.resolve("instance.json").readText())
+        Files.list(root).use { dirs -> dirs.filter { it.resolve("instance.json").exists() }.forEach { folder -> try {
+            val instance: Instance = mapper.readValue(folder.resolve("instance.json").readText())
             serverDir(instance.id).createDirectories()
             instances[instance.id] = instance
             val r=RuntimeState()
@@ -187,7 +193,12 @@ class ServerManager {
                     synchronized(r) {r.state=initialState();r.recoveringFiles=false;r.event("system","파일 전송 복구 검사를 완료했습니다")}
                 } catch(e:Exception) {synchronized(r) {r.state="SYNC_FAILED";r.recoveringFiles=false;r.event("error","파일 전송 복구 실패: ${e.message?.take(300)}")}}
             }
-        } }
+        } catch(e:Exception) {
+            // One damaged file must not keep every other server from being managed. Its folder stays exactly as it is.
+            instances.remove(folder.name);runtimes.remove(folder.name)
+            unreadable[folder.name]=if(e is com.fasterxml.jackson.core.JacksonException)"서버 설정 파일(instance.json)이 손상됐습니다" else "서버 폴더를 읽지 못했습니다 (${e.javaClass.simpleName})"
+            org.slf4j.LoggerFactory.getLogger(ServerManager::class.java).error("Server folder {} was skipped and left unchanged: {}",folder,e.toString())
+        } } }
     }
     fun instance(id: String): Instance = instances[id] ?: throw IllegalArgumentException("인스턴스를 찾을 수 없습니다")
     fun runtime(id: String): RuntimeState { instance(id); return runtimes.getValue(id) }
@@ -243,11 +254,16 @@ class ServerManager {
         }
         try{return action()}finally{r.remoteFileBusy=false}
     }
+    /** Whether file work can reach the computer of this server right now. */
+    fun remoteFilesReady(id:String):Boolean {val i=instance(id);return (if(i.syncEnabled())remoteController?.supportsLiveFiles(i) else remoteController?.supportsWorkspace(i))==true}
     fun liveFilesAvailable(id:String)=instance(id).runnerId!=null && remoteController?.supportsLiveFiles(instance(id))==true
     fun requireExtendedLogs(id:String){val i=instance(id);if(i.runnerId!=null)check(remoteController?.supportsExtendedLogs(i)==true){"현재 세션 로그·전체 검색을 사용하려면 실행기도 이번 릴리즈로 업데이트하세요"}}
     fun remoteWorkspace(id:String,request:WorkspaceRequest):com.fasterxml.jackson.databind.JsonNode {
         val i=instance(id);check(i.runnerId!=null) {"실행기를 선택하세요"}
-        check(!i.syncEnabled() || remoteController?.supportsLiveFiles(i)==true) {"원격 파일·모드 관리에는 실행기를 새 버전으로 업데이트하세요"}
+        if(i.syncEnabled() && remoteController?.supportsLiveFiles(i)!=true) {
+            if(remoteController?.online(i)==false)throw RunnerUnavailable("실행기가 오프라인입니다")
+            error("원격 파일·모드 관리에는 실행기를 새 버전으로 업데이트하세요")
+        }
         return (remoteController ?: error("실행기 연결이 없습니다")).workspace(i.copy(),request.copy(config=i.copy(),mutationToken=if(liveFilesAvailable(id) && request.op !in setOf("LIST","STAT","READ","LOG_LIST","LOG_PAGE","LOG_WINDOW","LOG_SEARCH_START","LOG_SEARCH_VIEW","LOG_SEARCH_CANCEL","RUNTIME_STATUS","LOG_STAT","LOG_READ","MOD_SCAN"))root.resolve(id).resolve("runner-edits.pending").takeIf {it.exists()}?.readText() else null))
     }
     @Synchronized fun setFileSync(id:String,enabled:Boolean):Map<String,Any?> {
@@ -262,7 +278,8 @@ class ServerManager {
         };return view(id)
     }
     fun configuredGamePorts(runnerId:String?,excluding:String?=null):Set<Int> = instances.values.filter {it.runnerId==runnerId && it.id!=excluding}.map {it.port}.toSet()
-    fun list() = instances.values.sortedBy { it.name }.map { view(it.id) }
+    /** A server that is deleted while the list is being made is left out. It must not make the whole list fail. */
+    fun list() = ArrayList(instances.values).sortedBy { it.name }.mapNotNull {i->try {view(i.id)} catch(e:Exception) {if(instances.containsKey(i.id))throw e else null}}
     fun transferRecoveryInstances()=instances.values.filter {it.runnerId!=null}.sortedBy {it.name}
     @Synchronized fun <T> withIdle(action:()->T):T {
         check(list().all { it["pid"]==null && it["diagnosticActive"]!=true && it["modBusy"]!=true && it["state"] in setOf("NEW","STOPPED","FAILED","IMPORT_FAILED") }) { "모든 서버와 작업을 종료한 뒤 네트워크 설정을 변경하세요" }
@@ -280,11 +297,17 @@ class ServerManager {
         val committed=instances.values.filter { it.id!=excluding && runtimes[it.id]?.process?.isAlive==true }.sumOf { it.memoryMb.toLong() }
         return MemoryCapacity(total,os.freeMemorySize/(1024*1024),reserve,max,committed,maxOf(0L,max-committed))
     }
+    private val damagedParts=ConcurrentHashMap.newKeySet<String>()
+    /** A damaged record of one server is reported once in that server's log. It must not make the list of all servers unavailable. */
+    private fun <T> viewPart(id:String,name:String,fallback:T,read:()->T):T=try {read()} catch(e:Exception) {
+        if(damagedParts.add("$id $name"))runtimes[id]?.event("error","서버 정보를 읽지 못했습니다 · $name (${e.javaClass.simpleName}). 서버 폴더의 파일과 권한을 확인하세요")
+        fallback
+    }
     fun view(id: String): Map<String, Any?> {
         val i = instance(id); val r = runtime(id)
-        val result=synchronized(r) { mapOf("config" to i.copy(), "state" to r.state, "pid" to (if(i.runnerId!=null) r.remotePid else r.process?.takeIf { it.isAlive }?.pid()), "resources" to r.resources?.takeIf { (i.runnerId!=null || r.process?.isAlive == true) && (i.runnerId!=null || it.pid == r.process?.pid()) }, "players" to r.players?.takeIf { r.state=="RUNNING" && java.time.Duration.between(Instant.parse(it.sampledAt),Instant.now()).seconds<30 }, "directory" to (if(i.runnerId==null)serverDir(id).toString() else r.folderSource?.get("path") ?: "현재 실행기의 원본 서버 폴더"), "eulaAccepted" to eulaAccepted(id),"activityVersion" to r.activityVersion,"diagnosticActive" to r.diagnosticActive,"modBusy" to (r.modBusy||r.remoteFileBusy),"liveFiles" to liveFilesAvailable(id),"backgroundSync" to backgroundPending(id)) }
+        val result=synchronized(r) { mapOf("config" to i.copy(), "state" to r.state, "pid" to (if(i.runnerId!=null) r.remotePid else r.process?.takeIf { it.isAlive }?.pid()), "resources" to r.resources?.takeIf { (i.runnerId!=null || r.process?.isAlive == true) && (i.runnerId!=null || it.pid == r.process?.pid()) }, "players" to r.players?.takeIf { r.state=="RUNNING" && java.time.Duration.between(Instant.parse(it.sampledAt),Instant.now()).seconds<30 }, "directory" to (if(i.runnerId==null)serverDir(id).toString() else r.folderSource?.get("path") ?: "현재 실행기의 원본 서버 폴더"), "eulaAccepted" to viewPart(id,"eula.txt",false){eulaAccepted(id)},"activityVersion" to r.activityVersion,"diagnosticActive" to r.diagnosticActive,"modBusy" to (r.modBusy||r.remoteFileBusy),"liveFiles" to liveFilesAvailable(id),"backgroundSync" to viewPart(id,"종료 복사본 전송 기록",true){backgroundPending(id)}) }
         val transfer=synchronized(r) {mapOf("folderSource" to r.folderSource,"folderImport" to r.folderImport?.let(r.transferMeter::view),"fileTransfer" to r.fileTransfer?.let(r.transferMeter::view))}
-        return result+transfer+mapOf("archiveImport" to r.archiveImport,"shutdownWatchdog" to (r.stopMonitor?.status() ?: r.remoteStopProgress),"forceStopSupported" to (i.runnerId==null || remoteController?.supportsForceStop(i)==true),"playerQueryMessage" to r.playerQueryMessage?.takeIf {r.state=="RUNNING"},"sableUdp" to remoteController?.sableStatus(i),"powerSaving" to powerStatus?.invoke(id),"autoRestart" to autoRestartStatus?.invoke(id))
+        return result+transfer+mapOf("archiveImport" to r.archiveImport,"shutdownWatchdog" to (r.stopMonitor?.status() ?: r.remoteStopProgress),"forceStopSupported" to (i.runnerId==null || remoteController?.supportsForceStop(i)==true),"playerQueryMessage" to r.playerQueryMessage?.takeIf {r.state=="RUNNING"},"sableUdp" to viewPart(id,"Sable 상태",null){remoteController?.sableStatus(i)},"powerSaving" to viewPart(id,"무인 절전 설정",null){powerStatus?.invoke(id)},"autoRestart" to viewPart(id,"자동 재시작 설정",null){autoRestartStatus?.invoke(id)})
     }
     /** Limits come from the machine that will launch the server: this one, or the assigned runner's last report. */
     private fun validate(req: CreateRequest,target:Instance?=null) {
@@ -332,7 +355,7 @@ class ServerManager {
         validate(req)
         require(remoteController?.sharedGamePort()!=null || instances.values.none { it.port == req.port }) { "다른 인스턴스가 사용하는 포트입니다" }
         val i = Instance(UUID.randomUUID().toString(), req.name, loader=req.loader,minecraft=req.minecraft,loaderVersion=req.loaderVersion, port=req.port, memoryMb=req.memoryMb, javaPath=req.javaPath)
-        serverDir(i.id).createDirectories(); instances[i.id] = i; runtimes[i.id] = RuntimeState()
+        serverDir(i.id).createDirectories(); runtimes[i.id] = RuntimeState(); instances[i.id] = i
         writeProperties(i); save(i); acceptEula(i.id); return view(i.id)
     }
     @Synchronized fun beginArchiveImport(req:CreateRequest,token:String):Map<String,Any?> {
@@ -425,7 +448,7 @@ class ServerManager {
             instances.values.filter {it.id!=i.id && it.runnerId==i.runnerId}.flatMap {listOfNotNull(it.port,runtimes[it.id]?.queryPort)}.toSet())
         if(!props.containsKey("online-mode")) props.setProperty("online-mode", "true")
         if(!props.containsKey("view-distance")) props.setProperty("view-distance", "6")
-        path.outputStream().use { props.store(it, "Local Server Manager") }
+        replaceFile(path) { props.store(it, "Local Server Manager") }
     }
     fun eulaAccepted(id: String): Boolean {
         val path=serverDir(id).resolve("eula.txt"); if(!path.exists()) return false
@@ -462,7 +485,7 @@ class ServerManager {
                 installer.install(i,serverDir(id),root.resolve(id).resolve("installer.jar"),{ args ->
                     val p=ProcessBuilder(args).directory(serverDir(id).toFile()).redirectErrorStream(true).start()
                     synchronized(r) { r.process=p }
-                    consume(id,p)
+                    consume(id,r,p,fresh=false)
                     p.waitFor().also { synchronized(r) { r.process=null } }
                 }) { text -> r.event("system",text) }
                 root.resolve(id).resolve("installed.ok").writeText(i.loaderVersion)
@@ -492,7 +515,7 @@ class ServerManager {
         synchronized(r) {
             checkIdle(r);check(i.syncEnabled() || enableSync) {"파일 동기화를 켜서 실행기 원본을 반영하세요"};val runner=i.runnerId ?: error("기존 폴더를 등록한 실행기를 선택하세요")
             val previous=r.state;val request=UUID.randomUUID().toString();if(enableSync)atomicText(root.resolve(id).resolve("sync-enable.pending"),request)
-            folderImportMarker(id).writeText(request);root.resolve(id).resolve("remote-lease").writeText(runner)
+            atomicText(folderImportMarker(id),request);atomicText(root.resolve(id).resolve("remote-lease"),runner)
             r.state="IMPORTING";if(!backgroundPending(id)){r.fileTransfer=null;r.transferAuthoritative=false;r.transferMeter.reset()};r.folderImport=FolderImportProgress("SCANNING",message="실행기의 기존 폴더를 확인하고 있습니다")
             try {(remoteController ?: error("실행기 연결을 확인하세요")).importFolder(i.copy(),request)}
             catch(e:Exception){folderImportMarker(id).deleteIfExists();root.resolve(id).resolve("remote-lease").deleteIfExists();root.resolve(id).resolve("sync-enable.pending").deleteIfExists();r.state=previous;r.folderImport=FolderImportProgress("FAILED",message=e.message.orEmpty());throw e}
@@ -564,6 +587,10 @@ class ServerManager {
                 ready.localRevision!=null && edits.takeIf {it.exists()}?.readText()==ready.localRevision && !root.resolve(id).resolve("remote-lease").exists()
             } else ready.runToken!=null && token.takeIf {it.exists()}?.readText()==ready.runToken && root.resolve(id).resolve("remote-lease").exists()) {"현재 실행에 해당하는 종료 복사본만 접수합니다"}
             check(old.pending.size<32)
+            ready.hostExit?.let {proof->
+                require(!ready.editOnly && proof.valid() && proof.instanceId==id && proof.runToken==ready.runToken && proof.exitCode==ready.exit?.code)
+                persistHostedExitProof(root.resolve(id).resolve("host-exit-accepted.json"),mapper.writeValueAsString(HostedExitAcceptance(runner,proof.runToken,ready.generation,proof.exitCode,proof)))
+            }
             atomicText(snapshotState(id),mapper.writeValueAsString(old.copy(pending=old.pending+ready.generation,seen=(old.seen+ready.generation).takeLast(1024),revisions=old.revisions+(ready.generation to ready.localRevision))))
             if(ready.editOnly){r.fileTransfer=FolderImportProgress("UPLOADING",message="실행기 파일 변경을 중앙 복구본에 백그라운드 반영 중");return}
             if(ready.exit?.reason=="IDLE" && r.stopReason !in setOf("FORCED","STOP_TIMEOUT","SHUTDOWN")){r.stopReason="IDLE";r.remoteStopRequested=true;r.remoteRestartRequested=false}
@@ -594,6 +621,29 @@ class ServerManager {
             if(next.pending.isEmpty())r.fileTransfer=(r.fileTransfer ?: FolderImportProgress("COMPLETE")).copy(phase="COMPLETE",message="종료 복사본 전송 완료 · 현재 게임 실행 상태 유지")
         }
     }
+    fun confirmHostedExit(id:String,runner:String,proof:HostedExitProof):Boolean {
+        val r=runtime(id);synchronized(r) {
+            require(instance(id).runnerId==runner && proof.instanceId==id && proof.valid())
+            val base=root.resolve(id)
+            // Without file sync there is no copy. The receipt of exactly this run then shows that its stop was completed here; its run file stays.
+            val stopped=runCatching {localStopReceipt(id)}.getOrNull()?.let {it.runner==runner && it.report.runToken==proof.runToken && it.report.code==proof.exitCode}==true
+            val run=base.resolve("remote-run")
+            if(run.exists(LinkOption.NOFOLLOW_LINKS) && !(stopped && run.isRegularFile(LinkOption.NOFOLLOW_LINKS) && run.readText()==proof.runToken))return false
+            if(listOf("remote-lease","folder-import.pending","remote-exit.json").any {base.resolve(it).exists(LinkOption.NOFOLLOW_LINKS)} ||
+                r.remotePid!=null || r.state in setOf("RUNNING","STARTING","STOPPING","INSTALLING","IMPORTING") || backgroundPending(id))return false
+            if(stopped)return true
+            val path=base.resolve("host-exit-accepted.json")
+            if(!path.isRegularFile(LinkOption.NOFOLLOW_LINKS) || path.fileSize()>65536)return false
+            val accepted=mapper.readValue<HostedExitAcceptance>(path.readText())
+            val state=snapshotSync(id) ?: return false
+            val latest=base.resolve("latest-snapshot.json")
+            if(!latest.isRegularFile(LinkOption.NOFOLLOW_LINKS) || latest.fileSize()>65536)return false
+            val committed=mapper.readTree(latest.readText())
+            if(committed.path("generation").asText()!=accepted.generation || committed.path("runner").asText()!=runner)return false
+            return accepted.runner==runner && accepted.proof==proof && accepted.runToken==proof.runToken && accepted.exitCode==proof.exitCode &&
+                state.runner==runner && accepted.generation in state.seen && accepted.generation !in state.pending
+        }
+    }
     fun snapshotProgress(id:String,runner:String,generation:String,progress:FolderImportProgress) {
         val r=runtime(id);synchronized(r){checkSnapshot(id,runner,generation);r.fileTransfer=progress.validated();r.transferMeter.observe(progress)}
     }
@@ -619,7 +669,31 @@ class ServerManager {
         }
     }
     fun start(id:String)=startAs(id,StartActor("SYSTEM","관리 시스템"))
-    fun startAs(id:String,actor:StartActor)=startInternal(id,null,actor)
+    fun startAs(id:String,actor:StartActor) {
+        // Only a recovered, unacknowledged exit needs this gap. A new lease would
+        // prevent exact confirmation while the runner is awaiting its commit receipt.
+        // Wait outside both lifecycle locks. Never enqueue or retry a start.
+        val runner=instance(id).runnerId
+        if(actor.source=="WEB" && runner!=null) {
+            val diagnostic=profileDir(id).resolve("host-exit-diagnostic.json")
+            val activity=runtime(id).activityVersion
+            val deadline=System.nanoTime()+8_000_000_000L
+            while(!Files.notExists(diagnostic,LinkOption.NOFOLLOW_LINKS)) {
+                val pending=try {
+                    val bytes=Files.newInputStream(diagnostic,LinkOption.NOFOLLOW_LINKS).use {it.readNBytes(4097)}
+                    require(bytes.size<=4096)
+                    mapper.readValue<HostedExitDiagnostic>(bytes)
+                } catch(_:NoSuchFileException) {break}
+                if(pending.runner!=runner)break
+                check(pending.reason=="HOST_EXIT_LOCAL_PENDING" && System.nanoTime()<deadline) {
+                    "EXIT_UNACKED · 이전 상주 게임 종료 승인이 아직 끝나지 않았습니다. 인계 상태를 확인하세요"
+                }
+                Thread.sleep(100)
+            }
+            check(instance(id).runnerId==runner && runtime(id).activityVersion==activity) {"실행 상태가 변경됐습니다. 다시 확인하세요"}
+        }
+        startInternal(id,null,actor)
+    }
     fun startDiagnostic(id:String,session:String)=startInternal(id,session,StartActor("SYSTEM","모드 검사"))
     @Synchronized private fun startInternal(id: String,session:String?,actor:StartActor) {
         val i=instance(id); val r=runtime(id)
@@ -644,7 +718,7 @@ class ServerManager {
                 root.resolve(id).resolve("remote-exit.json").deleteIfExists()
                 root.resolve(id).resolve("remote-exit-notified").deleteIfExists()
                 atomicText(root.resolve(id).resolve("start-actor.json"),mapper.writeValueAsString(actor))
-                root.resolve(id).resolve("remote-lease").writeText(i.runnerId!!)
+                atomicText(root.resolve(id).resolve("remote-lease"),i.runnerId!!)
                 r.remoteStopRequested=false;r.remoteRestartRequested=false;r.state="TRANSFERRING";r.players=null;r.resources=null
                 val runToken=if(controller.supportsLiveFiles(i))UUID.randomUUID().toString() else null
                 if(runToken!=null)atomicText(root.resolve(id).resolve("remote-run"),runToken)
@@ -661,36 +735,57 @@ class ServerManager {
             ServerSocket(i.port,1,InetAddress.getByName("127.0.0.1")).use { }
             writeProperties(i)
             r.crashesBefore=CrashReports.snapshot(serverDir(id))
+            // An exit nobody could acknowledge, because the connection or this app was gone, would make the host refuse this start.
+            localLauncher?.let {host->host.exited().filter {it.id==id}.forEach {host.released(id,it.pid)}}
             // The resident host (when active) owns the process so it survives a manager restart or update.
             val builder=ProcessBuilder(args).directory(serverDir(id).toFile()).redirectErrorStream(true)
             val p=localLauncher?.launch(id,args,serverDir(id),builder.environment().toMap(),i.port) ?: builder.start()
-            LiveConsole.open(profileDir(id),LiveConsole.identity(p),fresh=true)
+            // From here on the game runs, so it is tracked before anything that can still fail.
             r.process=p; r.state="STARTING"; r.players=null; r.event("system","서버 시작 · 127.0.0.1:${i.port} · PID ${p.pid()}"+if(p is HostedProcess)" · 상주 서비스가 프로세스를 소유" else "")
-            watch(id,r,p)
+            runCatching {LiveConsole.open(profileDir(id),LiveConsole.identity(p),fresh=true)}
+            watch(id,r,p,fresh=true)
         }
     }
-    private fun watch(id:String,r:RuntimeState,p:Process) {
+    private fun watch(id:String,r:RuntimeState,p:Process,fresh:Boolean) {
         workers.submit {
-            consume(id,p); val code=p.waitFor()
-            val (exit,summary)=synchronized(r) {
-                if(r.process!==p)return@submit
-                val requested=r.state=="STOPPING"
-                r.stopMonitor?.close();r.stopMonitor=null;r.process=null;r.state=if(code==0)"STOPPED" else "FAILED"
-                ServerExit(code,requested,if(requested)r.stopReason ?: "MANUAL" else "UNEXPECTED",CrashReports.changed(serverDir(id),r.crashesBefore)).also {r.lastExit=it;r.event("system",it.summary())} to r.discordError.recent()
-            }
-            if(p is HostedProcess)localLauncher?.released(id,p.pid())
-            signal(id,"stop",exit.summary(),exit,if(!exit.requested)summary else null)
+            try {consume(id,r,p,fresh);finishExit(id,r,p,p.waitFor())}
+            // Only this app is closing. A hosted game keeps running and the next start adopts it.
+            catch(_:InterruptedException) {Thread.currentThread().interrupt()}
         }
+    }
+    /** Handles the end of [p] once, whatever went wrong while its output was read. */
+    private fun finishExit(id:String,r:RuntimeState,p:Process,code:Int) {
+        synchronized(r) {if(r.process!==p || r.finishing===p)return;r.finishing=p}
+        // Before the server can be seen as stopped: the host refuses the next start until this exit is acknowledged.
+        if(p is HostedProcess)runCatching {localLauncher?.released(id,p.pid())}
+        val (exit,summary)=synchronized(r) {
+            val requested=r.state=="STOPPING"
+            r.stopMonitor?.close();r.stopMonitor=null;r.process=null;r.finishing=null;r.state=if(code==0)"STOPPED" else "FAILED"
+            val crash=runCatching {CrashReports.changed(serverDir(id),r.crashesBefore)}.getOrNull()
+            ServerExit(code,requested,if(requested)r.stopReason ?: "MANUAL" else "UNEXPECTED",crash).also {r.lastExit=it;r.event("system",it.summary())} to r.discordError.recent()
+        }
+        signal(id,"stop",exit.summary(),exit,if(!exit.requested)summary else null)
     }
     /** Optional resident game host; null keeps the original in-process behaviour. */
     @Volatile var localLauncher:LocalGameLauncher?=null
     /**
      * Re-attaches games the resident host kept running while this app was replaced. Only servers that are configured as
      * local, currently have no process here and are alive in the host are adopted; nothing is ever started or stopped.
+     * A game that ended meanwhile is recorded and acknowledged, because the host would refuse to start that server again.
      * Returns the adopted instance IDs.
      */
     fun adoptHostedGames():List<String> {
         val launcher=localLauncher ?: return emptyList()
+        launcher.exited().filter {instances[it.id]?.let {i->i.runnerId==null}==true}.forEach {ended->
+            val r=runtime(ended.id)
+            synchronized(r) {
+                if(r.process!=null)return@forEach
+                val exit=ServerExit(ended.exitCode,false,"UNEXPECTED")
+                r.lastExit=exit;r.state=if(ended.exitCode==0)"STOPPED" else "FAILED"
+                r.event("system","관리 앱이 꺼져 있는 동안 서버가 종료됐습니다 · "+(ended.exitCode?.let {"종료 코드 $it"} ?: "종료 코드 확인 불가"))
+            }
+            launcher.released(ended.id,ended.pid)
+        }
         return launcher.adoptable().filter {id->instances[id]?.runnerId==null && instances.containsKey(id)}.mapNotNull {id->
             val r=runtime(id)
             synchronized(r) {
@@ -698,31 +793,33 @@ class ServerManager {
                 val p=launcher.adopt(id,ConsolePosition.load(profileDir(id).resolve("console.seq"))) ?: return@mapNotNull null
                 r.process=p;r.state=if((p as? HostedProcess)?.readyAtAttach==true)"RUNNING" else "STARTING";r.players=null;r.startNotified=true;r.crashesBefore=CrashReports.snapshot(serverDir(id))
                 r.event("system","상주 서비스에서 실행 중인 서버에 다시 연결했습니다 · PID ${p.pid()}")
-                watch(id,r,p);id
+                watch(id,r,p,fresh=false);id
             }
         }
     }
-    private fun consume(id: String,p: Process) {
-        val r=runtime(id)
-        val log=profileDir(id).resolve("console.log")
-        val live=LiveConsole.open(profileDir(id),LiveConsole.identity(p))
-        log.toFile().appendText("\n--- ${Instant.now()} ---\n")
+    private val ansi=Regex("\u001B\\[[0-?]*[ -/]*[@-~]")
+    /** Reads the output to its end. Nothing that goes wrong with a single line or with the log files may stop that. */
+    private fun consume(id:String,r:RuntimeState,p:Process,fresh:Boolean) {
+        val directory=profileDir(id)
         // Lines replayed from the resident host were already written by the previous manager process.
-        val hostedProcess=p as? HostedProcess;val position=profileDir(id).resolve("console.seq");var lastSaved=0L
-        java.io.FileOutputStream(live.toFile(),true).bufferedWriter().use { liveWriter ->
-        java.io.FileOutputStream(log.toFile(),true).bufferedWriter().use { writer ->
-            p.inputStream.bufferedReader().useLines { lines -> lines.forEach { raw ->
-                if(LogNoise.dropped(raw))return@forEach
-                val line=raw.replace(Regex("\u001B\\[[0-?]*[ -/]*[@-~]"), "")
-                playerActivity(r,line)
-                if(r.process===p)r.stopMonitor?.log(line)
-                val kind=when { line.contains("ERROR") || line.contains("Exception") -> "error"; line.contains("WARN") -> "warn"; else -> "output" }
-                synchronized(r) { if(r.state=="STARTING" && line.contains("Done (") && line.contains("For help")) {r.state="RUNNING";started(id,r)}; r.event(kind,line) }
-                if(r.discordError.offer(line,kind=="error")) signal(id,"error","서버 로그에서 오류가 감지되었습니다.",error=r.discordError.snapshot())
-                writer.appendLine(raw); writer.flush();liveWriter.appendLine(raw);liveWriter.flush()
-                hostedProcess?.let {it.markWritten();val now=System.currentTimeMillis();if(now-lastSaved>1000){lastSaved=now;it.savePosition(position)}}
-            } }
-        }
+        val hostedProcess=p as? HostedProcess;val position=directory.resolve("console.seq");var lastSaved=0L
+        ConsoleFiles(directory.resolve("console.log"),"--- ${Instant.now()} ---",
+            onFailure={r.event("error","콘솔 로그를 기록하지 못했습니다. 저장 공간과 폴더 권한을 확인하세요 · $it")}) {LiveConsole.open(directory,LiveConsole.identity(p),fresh)}.use {files->
+            try {
+                p.inputStream.bufferedReader().useLines { lines -> lines.forEach { raw ->
+                    if(LogNoise.dropped(raw))return@forEach
+                    runCatching {
+                        val line=raw.replace(ansi,"")
+                        playerActivity(r,line)
+                        if(r.process===p)r.stopMonitor?.log(line)
+                        val kind=when { line.contains("ERROR") || line.contains("Exception") -> "error"; line.contains("WARN") -> "warn"; else -> "output" }
+                        synchronized(r) { if(r.state=="STARTING" && line.contains("Done (") && line.contains("For help")) {r.state="RUNNING";started(id,r)}; r.event(kind,line) }
+                        if(r.discordError.offer(line,kind=="error")) signal(id,"error","서버 로그에서 오류가 감지되었습니다.",error=r.discordError.snapshot())
+                    }
+                    files.line(raw)
+                    hostedProcess?.let {it.markWritten();val now=System.currentTimeMillis();if(now-lastSaved>1000){lastSaved=now;it.savePosition(position)}}
+                } }
+            } catch(_:java.io.IOException) {} // A killed process may close its output while it is being read.
         }
     }
     fun command(id: String, command: String) {
@@ -777,9 +874,16 @@ class ServerManager {
         }
         val old=synchronized(r) { check(r.state=="RUNNING") { "실행 중인 서버만 재시작할 수 있습니다" }; val p=r.process!!;r.stopReason="RESTART"; command(id,"stop"); p }
         workers.submit {
-            if(!old.waitFor(60,java.util.concurrent.TimeUnit.SECONDS)) { r.event("error","정상 종료가 지연되어 재시작을 취소했습니다. 상태를 확인하세요."); return@submit }
-            synchronized(r) { if(r.process===old) { r.process=null; r.state="STOPPED" } }
-            runCatching { startAs(id,actor) }.onFailure { r.event("error","재시작 실패: ${it.message}") }
+            // The stop watchdog limits the wait: it follows the saving, where a fixed limit would cancel the restart of a large world.
+            val code=old.waitFor()
+            // The console reader finishes the exit. It can lag behind when a helper process still holds the output open.
+            val end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(10)
+            while(r.process===old && System.nanoTime()<end)Thread.sleep(50)
+            finishExit(id,r,old,code)
+            // A forced or timed-out stop replaced the reason, so it does not lead to a start.
+            val reason=synchronized(r) {if(r.process==null)r.lastExit?.reason else null} ?: return@submit
+            if(reason=="RESTART")runCatching { startAs(id,actor) }.onFailure { r.event("error","재시작 실패: ${it.message}") }
+            else r.event("system","재시작 중 종료 방식이 바뀌어 다시 시작하지 않았습니다. 필요하면 서버를 시작하세요.")
         }
     }
     fun remoteState(id:String,runnerId:String,state:String,detail:String?=null) {

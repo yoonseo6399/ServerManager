@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {fallback} from '../test-fallback';
 
 test('owner manages key metadata without reading stored secrets',async({page})=>{
  let keys=['default','main','yoonseo'].map(id=>({id,project:id,rpm:5,tpm:250000,rpd:20,enabled:true}));
@@ -7,7 +8,7 @@ test('owner manages key metadata without reading stored secrets',async({page})=>
  let mainSaved:any=null;
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
-  let json:any={};
+  let json:any=fallback(path);
   if(path==='/api/auth/session')json={appVersion:'test',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'test',origin:'http://127.0.0.1:8787',publicOrigin:'',setupRequired:false};
   else if(path==='/api/admin/main-agent'){
    if(route.request().method()==='PUT'){mainSaved=route.request().postDataJSON();mainConfig=mainSaved.config;json={saved:true};}
@@ -26,7 +27,7 @@ test('owner manages key metadata without reading stored secrets',async({page})=>
   await route.fulfill({json});
  });
  await page.goto('/');
- await page.getByRole('button',{name:'계정과 보안',exact:true}).click();
+ await page.getByRole('button',{name:'AI 비서·에이전트',exact:true}).click();
  const panel=page.getByRole('region',{name:'루오노타르 Gemini API 키'});
  await expect(panel.getByText('main · main · 활성')).toBeVisible();
  await panel.getByRole('button',{name:'설정 편집'}).nth(1).click();
@@ -37,9 +38,9 @@ test('owner manages key metadata without reading stored secrets',async({page})=>
  await expect(panel.getByRole('status')).toContainText('저장했습니다');
  expect(saved.key).toBeNull();expect(saved.rpm).toBe(4);
  await panel.screenshot({path:'test-results/agent-keys.png'});
- const mainPanel=page.getByRole('region',{name:'GPT 메인 에이전트'});
+ const mainPanel=page.getByRole('region',{name:'메인 에이전트'});
  await expect(mainPanel.getByLabel('OpenAI API 키',{exact:true})).toHaveValue('');
- await mainPanel.getByLabel('GPT 모델 ID').fill('gpt-test');
+ await mainPanel.getByLabel('모델 ID',{exact:true}).fill('gpt-test');
  await mainPanel.getByLabel('추론 강도').selectOption('low');
  await mainPanel.getByLabel('동시 서브 작업').fill('2');
  await mainPanel.getByRole('button',{name:'메인 에이전트 설정 저장'}).click();

@@ -1,15 +1,16 @@
 package local.servermanager
 
 /** Runtime telemetry only. Never carries a token, URL, file path or exception body. */
-data class RunnerUpdateStatus(val phase:String="IDLE",val latest:String?=null,val downloadedBytes:Long=0,val totalBytes:Long=0) {
+data class RunnerUpdateStatus(val phase:String="IDLE",val latest:String?=null,val downloadedBytes:Long=0,val totalBytes:Long=0,val recovery:RunnerRecovery?=null) {
     fun validated():RunnerUpdateStatus {
         require(phase in setOf("IDLE","REQUESTED","CHECKING","DOWNLOADING","VERIFYING","READY","WAITING","PAUSING","RESTARTING","CURRENT","FAILED","UNSUPPORTED"))
         latest?.let {SignedUpdates.compare(it,"0.0.0")}
         require(downloadedBytes in 0..150L*1024*1024 && totalBytes in 0..150L*1024*1024 && downloadedBytes<=totalBytes)
+        recovery?.validated()
         return this
     }
 }
-data class RunnerUpdateRequest(val pauseTransfer:Boolean=false,val version:String?=null,val allowPrerelease:Boolean=false,val allowRollback:Boolean=false)
+data class RunnerUpdateRequest(val pauseTransfer:Boolean=false,val version:String?=null,val allowPrerelease:Boolean=false,val allowRollback:Boolean=false,val retryFailed:Boolean=false)
 object RunnerUpdateSupport {
     fun supported(version:String)=runCatching {SignedUpdates.compare(version,"0.4.4")>=0}.getOrDefault(false)
 }

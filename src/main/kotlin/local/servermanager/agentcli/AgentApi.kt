@@ -81,7 +81,13 @@ class AgentTokenFilter(private val settings:AgentApiSettings,private val store:A
 @Configuration
 class AgentApiConfig {
     @Bean fun agentApiSettings(@Value("\${server-manager.agent-api.enabled:false}") enabled:Boolean)=AgentApiSettings(enabled)
-    @Bean fun agentCredentialStore(manager:ServerManager)=AgentCredentialStore(manager.root.resolve("security/agent-cli"))
+    @Bean fun agentCredentialStore(manager:ServerManager):AgentCredentialStore {
+        val directory=manager.root.resolve("security/agent-cli")
+        return try {AgentCredentialStore(directory)} catch(_:com.fasterxml.jackson.core.JacksonException) {
+            // Without its records every token is refused, which is safe, and the manager itself still starts.
+            DamagedSettings.setAside(directory.resolve("credentials.json"),"에이전트 접속 토큰");AgentCredentialStore(directory)
+        }
+    }
     /** Evaluated before the human chain. Stateless: no session is read or created, CSRF does not apply because no cookie is accepted. */
     @Bean @Order(Ordered.HIGHEST_PRECEDENCE)
     fun agentSecurity(http:HttpSecurity,settings:SecuritySettings,agent:AgentApiSettings,store:AgentCredentialStore,accounts:AuthStore,audit:AuditLog,manager:ServerManager):SecurityFilterChain {
@@ -130,7 +136,7 @@ class AgentApi(private val manager:ServerManager,private val accounts:AuthStore,
     @GetMapping("/whoami") fun whoami(req:HttpServletRequest):Map<String,Any?> {
         val p=principal(req);val c=p.credential
         return linkedMapOf("credentialId" to c.id,"name" to c.name,"scopes" to c.scopes,"expiresAt" to c.expiresAt,"noExpiry" to c.noExpiry,
-            "instanceIds" to c.instanceIds.filter {instanceAllowed(p,it)},"runnerIds" to c.runnerIds.filter {runnerView(p,it)!=null},"readOnly" to true)
+            "instanceIds" to c.instanceIds.filter {instanceAllowed(p,it)},"runnerIds" to c.runnerIds.filter {runnerView(p,it)!=null},"readOnly" to (!p.has("discord:send") && !p.has("discord:dm-send")),"discord" to c.discord)
     }
     @GetMapping("/runners") fun runners(req:HttpServletRequest):List<Map<String,Any?>> {
         val p=principal(req);scope(p,AgentScopes.RUNNERS_READ)
@@ -139,7 +145,7 @@ class AgentApi(private val manager:ServerManager,private val accounts:AuthStore,
             linkedMapOf("id" to r.id,"name" to r.name,"platform" to r.platform,"version" to r.version,"enabled" to r.enabled,"online" to r.online,"lastSeen" to r.lastSeen,
                 "allowedInstanceIds" to r.allowedInstanceIds.filter {instanceAllowed(p,it)}.sorted(),
                 "assignedInstances" to assigned.map {id->val row=manager.view(id);linkedMapOf("id" to id,"state" to row["state"],"running" to (row["pid"]!=null))},
-                "relay" to relayDiagnostics(p,r.id))
+                "relay" to relayDiagnostics(p,r.id),"update" to r.update)
         }
     }
     /**

@@ -61,6 +61,13 @@ fun main(args: Array<String>) {
         GameHostMain.run(java.nio.file.Path.of(home).toAbsolutePath().normalize(),RunnerAgent.version())
         return
     }
+    // For the runner installer, which replaces the Java this host runs on. A host with a game or relay players is refused, never cut off.
+    if(args.contains("--end-idle-game-host")) {
+        val home=java.nio.file.Path.of(args.firstOrNull {it.startsWith("--host-home=")}?.substringAfter('=') ?: error("--host-home=경로 가 필요합니다")).toAbsolutePath().normalize()
+        val refused=HostLifecycle.replaceIfIdle(home)?.takeIf {it!="NOT_A_HOST_PROCESS" || HostLifecycle.endpointHostMayBeAlive(home)}
+        if(refused!=null){println(refused);kotlin.system.exitProcess(4)}
+        return
+    }
     if(args.any { it=="--runner" || it=="--runner-pair" || it=="--runner-status" || it.startsWith("--runner-relay-consent=") || it.startsWith("--runner-standing-ssh-consent=") }) {
         RunnerMain.run(args)
         return

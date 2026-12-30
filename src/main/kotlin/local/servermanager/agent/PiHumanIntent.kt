@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import java.nio.file.Path
 import kotlin.io.path.*
 
@@ -10,7 +9,7 @@ internal class PiHumanIntent(private val directory:Path) {
     private data class Entry(val user:String,val epoch:Long,val revision:Long,val requests:List<String>,val open:Boolean=true)
     private val mapper=jacksonObjectMapper()
     private val file=directory.resolve("pi-human-intent.json")
-    private var entries:Map<String,Entry> = if(file.exists())mapper.readValue(file.readText())else emptyMap()
+    private var entries:Map<String,Entry> = mapper.loadOptional(file,"프로젝트 에이전트 요청 기록") {emptyMap()}
     private fun persist(next:Map<String,Entry>){GeminiKeyPoolStore(directory).writePrivate(file,mapper.writeValueAsString(next));entries=next}
     private fun matches(e:Entry,c:ProjectAgentChannel,revision:Long)=e.user==c.user && e.epoch==c.contextEpoch && e.revision==revision
     @Synchronized fun begin(c:ProjectAgentChannel,revision:Long,request:String) {

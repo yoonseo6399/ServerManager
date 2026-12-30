@@ -1,6 +1,7 @@
-import {useEffect,useState} from 'react';
+import {useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
+import {useFirstLoad} from './connection';
 
 type PoolKey={id:string;project:string;rpm:number;tpm:number;rpd:number;enabled:boolean};
 type PoolView={keys:PoolKey[];usage:string;localUsageOnly:boolean};
@@ -11,7 +12,7 @@ export function AgentKeySettings(){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const existing=!!view?.keys.some(k=>k.id===form.id);
  async function load(){setView(await api<PoolView>('/admin/agent-keys'));}
- useEffect(()=>{load().catch(e=>setError(e.message));},[]);
+ useFirstLoad(load,setError);
  async function run(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{try{await fn();}catch(e){if(!(e instanceof ApiError)||e.status!==428)throw e;await auth.login(true);await fn();}}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  return <section className="discord-settings" aria-labelledby="agent-keys-heading"><h2 id="agent-keys-heading">루오노타르 Gemini API 키</h2>
  <p>프로젝트별 RPM·입력 TPM·RPD를 공유하며 사용 가능한 키를 선택합니다. 같은 Google 프로젝트의 키에는 같은 프로젝트 ID를 입력하세요.</p>

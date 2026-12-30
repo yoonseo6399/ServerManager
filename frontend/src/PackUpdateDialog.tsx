@@ -5,12 +5,12 @@ import {uploadBatch} from './UploadProgress';
 type Plan={pack:{name:string;version:string;minecraft:string;loader:string;loaderVersion:string};currentMods:string[];incomingMods:string[];configFiles:string[];excludedClientMods:string[];ignoredFiles:string[];warnings:string[]};
 type Status={token:string;phase:string;message:string;plan?:Plan;completed:number;total:number};
 export function PackUpdateDialog({id,onClose,onChanged}:{id:string;onClose:()=>void;onChanged:()=>Promise<unknown>}){
- const [status,setStatus]=useState<Status|null>(null),[error,setError]=useState(''),[uploading,setUploading]=useState(false);
+ const [status,setStatus]=useState<Status|null>(null),[error,setError]=useState(''),[pollError,setPollError]=useState(''),[uploading,setUploading]=useState(false);
  const [mode,setMode]=useState('merge'),[config,setConfig]=useState(false),[exclude,setExclude]=useState(true),[file,setFile]=useState<File|null>(null);
  const alive=useRef(true),uploadLock=useRef(false);const endpoint=`/instances/${id}/pack-update`;
  const running=status?.phase==='PREPARING'||status?.phase==='APPLYING',busy=uploading||running;
  useEffect(()=>{let timer:ReturnType<typeof setTimeout>;alive.current=true;let stopped=false;
-  const poll=async()=>{try{const next=await api<Status|null>(endpoint);if(alive.current&&!uploadLock.current)setStatus(next);}catch(e){if(alive.current)setError((e as Error).message);}finally{if(!stopped)timer=setTimeout(poll,1000);}};
+  const poll=async()=>{try{const next=await api<Status|null>(endpoint);if(alive.current&&!uploadLock.current)setStatus(next);if(alive.current)setPollError('');}catch(e){if(alive.current)setPollError((e as Error).message);}finally{if(!stopped)timer=setTimeout(poll,1000);}};
   void poll();return()=>{stopped=true;alive.current=false;clearTimeout(timer);};
  },[id]);
  async function inspect(selected:File){
@@ -24,7 +24,7 @@ export function PackUpdateDialog({id,onClose,onChanged}:{id:string;onClose:()=>v
  const removed=mode==='replace'?(plan?.currentMods||[]).filter(path=>!incoming.includes(path)):[];
  async function apply(){if(!status||busy)return;setError('');setUploading(true);try{const next=await api<Status>(endpoint,'POST',{token:status.token,mode,overwriteConfig:config,excludeClientOnly:exclude});setStatus(next);await onChanged();}catch(e){setError((e as Error).message);}finally{setUploading(false);}}
  return <Dialog label="기존 서버 mrpack 업데이트" busy={uploading} onClose={onClose} className="pack-modal"><h2>기존 서버 mrpack 업데이트</h2><p>월드·플레이어 데이터·server.properties는 보존합니다. mods와 선택한 config만 반영합니다. Minecraft와 로더 자체는 교체하지 않습니다.</p><p className="notice">적용하려면 서버와 파일 전송을 종료하세요. 변경 전 원본을 백업하며 실패하면 복구합니다.</p>
- {error&&<div role="alert" className="alert">{error}</div>}
+ {(error||pollError)&&<div role="alert" className="alert">{error||pollError}</div>}
  <label className="pack-drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)void inspect(f);}}><strong>{uploading?'팩 업로드 중…':file?.name||'업데이트할 mrpack을 놓거나 선택하세요'}</strong><input aria-label="업데이트 mrpack 파일" type="file" accept=".mrpack" disabled={busy} onChange={e=>{if(e.target.files?.[0])void inspect(e.target.files[0]);e.target.value='';}}/></label>
  {status&&<p role="status">{status.message}{status.total>0&&` · ${status.completed}/${status.total}`}</p>}
  {plan&&<><div className="pack-summary"><strong>{plan.pack.name} · {plan.pack.version}</strong><p>Minecraft {plan.pack.minecraft} / {plan.pack.loader} {plan.pack.loaderVersion}</p></div>

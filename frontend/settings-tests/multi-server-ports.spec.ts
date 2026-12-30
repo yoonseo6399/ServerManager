@@ -1,8 +1,9 @@
 import {test,expect} from '@playwright/test';
+import {fallback} from '../test-fallback';
 test('two voice servers on one relay computer receive distinct public and private UDP ports',async({page})=>{
  let config:any={enabled:true,relayRunnerId:'mini',securePort:6400,agentHost:'relay.example.com',publicHost:'relay.example.com',graceSeconds:600,retiring:{},relayHosts:{},voicechat:[]};let revision=1;const saved:any[]=[];
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),p=url.pathname;let body:any={};
+  const url=new URL(route.request().url()),p=url.pathname;let body:any=fallback(p);
   if(p==='/api/auth/session')body={user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'x',origin:url.origin,setupRequired:false};
   else if(p==='/api/instances'||p==='/api/runners')body=[];
   else if(p==='/api/admin/direct-relay'){
@@ -25,7 +26,7 @@ test('two voice servers on one relay computer receive distinct public and privat
 test('assigning a second server to the same computer displays the automatically allocated game port',async({page})=>{
  const config:any={id:'b',name:'Server B',loader:'NeoForge',minecraft:'1.21.1',loaderVersion:'21.1.219',port:25565,memoryMb:512,javaPath:'/java',runnerId:'two'};
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),p=url.pathname;let body:any={};
+  const url=new URL(route.request().url()),p=url.pathname;let body:any=fallback(p);
   if(p==='/api/auth/session')body={user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'x',origin:url.origin,setupRequired:false};
   else if(p==='/api/instances')body=[{config,state:'STOPPED',pid:null,resources:null,directory:'fixture',eulaAccepted:true}];
   else if(p==='/api/runners')body=['one','two'].map(id=>({id,name:id,online:true,enabled:true,version:'0.7.0',platform:'MAC',allowedInstanceIds:['b']}));

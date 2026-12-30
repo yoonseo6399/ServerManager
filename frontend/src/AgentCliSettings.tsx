@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
+import {useFirstLoad} from './connection';
 
 type Credential={id:string;name:string;createdAt:string;expiresAt:string|null;noExpiry?:boolean;scopes:string[];instanceIds:string[];runnerIds:string[];status:'ACTIVE'|'EXPIRED'|'REVOKED';revokedAt:string|null;lastUsedAt:string|null};
 type Overview={enabled:boolean;scopes:string[];noExpiryScopes?:string[];credentials:Credential[]};
@@ -51,7 +52,8 @@ export function AgentCliSettings({instances}:{instances:Instance[]}){
  const [runnerIds,setRunnerIds]=useState<string[]>([]),[instanceIds,setInstanceIds]=useState<string[]>([]);
  const [issued,setIssued]=useState<Issued|null>(null),[requested,setRequested]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
  async function load(){setOverview(await api<Overview>('/admin/agent-credentials'));setRunners((await api<Runner[]>('/runners')).filter(r=>r.enabled));}
- useEffect(()=>{load().catch(e=>setError(e.message));return()=>setIssued(null);},[]);
+ useFirstLoad(load,setError);
+ useEffect(()=>()=>setIssued(null),[]);
  const toggle=(list:string[],set:(v:string[])=>void,value:string)=>set(list.includes(value)?list.filter(v=>v!==value):[...list,value]);
  const runnerName=(id:string)=>runners.find(r=>r.id===id)?.name||id.slice(0,8);
  const instanceName=(id:string)=>instances.find(i=>i.config.id===id)?.config.name||id.slice(0,8);

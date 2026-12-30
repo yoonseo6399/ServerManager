@@ -33,6 +33,19 @@ class ServiceRestartTest {
         desktop.restart();assertTrue(done.await(5,TimeUnit.SECONDS));assertTrue(desktop.stopping)
         verify(audit).append("owner","manager service restart requested",202,"web")
     }
+    @org.junit.jupiter.api.Timeout(20)
+    @Test fun `a long running upload delays the restart without holding back other changes`()=fixture {_,desktop->
+        val done=CountDownLatch(1);desktop.restartProcess={done.countDown()};desktop.requestServiceRestart()
+        val uploading=CountDownLatch(1);val uploaded=CountDownLatch(1)
+        val upload=kotlin.concurrent.thread {desktop.gate.readLock().lock();uploading.countDown();uploaded.await();desktop.gate.readLock().unlock()}
+        try {
+            uploading.await();val tick=kotlin.concurrent.thread {desktop.restart()}
+            Thread.sleep(300) // Long enough for a waiting restart to be first in line.
+            val stop=CountDownLatch(1);kotlin.concurrent.thread(isDaemon=true) {desktop.gate.readLock().lock();stop.countDown();desktop.gate.readLock().unlock()}
+            assertTrue(stop.await(3,TimeUnit.SECONDS),"stopping a server waits for somebody else's upload");tick.join(3000);assertFalse(tick.isAlive);assertFalse(desktop.stopping)
+        } finally {uploaded.countDown();upload.join()}
+        desktop.restart();assertTrue(done.await(5,TimeUnit.SECONDS));assertTrue(desktop.stopping)
+    }
     @Test fun `unsupervised and pending update never exit`() {
         fixture(false){_,d->assertFalse(d.serviceRestartStatus().supported);assertFails {d.requestServiceRestart()}}
         fixture {_,d->home.resolve("updates").createDirectories().resolve("pending.txt").writeText("future");assertEquals("UPDATE_PENDING",d.serviceRestartStatus().reason);assertFails {d.requestServiceRestart()}}

@@ -53,6 +53,8 @@ for(const raw of [false,true])for(const mobile of [false,true])test(`large ${raw
  await expect(close).toBeInViewport({ratio:1});
  if(!raw&&mobile)await page.screenshot({path:'/tmp/sm-mixin-mobile.png'});
  await close.click({timeout:1500});await expect(dialog).toHaveCount(0);
+ // Closing takes the dialog's history entry back shortly afterwards. A page load at that moment would be aborted.
+ await page.waitForTimeout(100);
  // Focus/history cleanup also permits reopening, then immediate Escape dismissal.
  await open(page,raw);await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);
 });

@@ -34,12 +34,13 @@ class LogSearch(private val directory:Path,private val serverDirectory:Path=dire
     fun cancel(id:String){val job=get(id);job.cancelled=true;job.future?.cancel(true);(job.future as? Runnable)?.let(pool::remove);jobs.remove(id)}
     fun view(id:String,offset:Int=0,limit:Int=100):View {
         require(offset>=0 && limit in 1..100);val job=get(id);valid(job)
+        val state=job.state // Before the rows: a search that ends in between must not be called complete while its last rows are missing.
         val hits=job.slice(offset,limit);val texts=readPositions(job,hits.flatMap {listOf(it[1],it[2])}.distinct().sorted())
         var budget=0;val rows=mutableListOf<Row>()
         val mapper=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
         for(hit in hits){val raw=texts[hit[1]].orEmpty();val text=raw.take(16384);val meta=metadata(texts[hit[2]].orEmpty());val row=Row(hit[0],kind(raw),text,meta.level,meta.logger);val size=mapper.writeValueAsBytes(row).size;if(rows.isNotEmpty() && budget+size>90000)break;budget+=size;rows+=row}
         val retained=synchronized(job){job.retained}
-        return View(id,job.state,job.scanned,job.bytes,job.size,job.matches,retained,offset,if(offset+rows.size<retained)offset+rows.size else null,rows,job.error)
+        return View(id,state,job.scanned,job.bytes,job.size,job.matches,retained,offset,if(offset+rows.size<retained)offset+rows.size else null,rows,job.error)
     }
     private fun valid(job:Job){val a=attributes(job.file);check(!a.isSymbolicLink && identity(a)==job.key && a.size()>=job.size && (!job.request.path.endsWith(".gz") || a.size()==job.size && a.lastModifiedTime().toMillis()==job.modified)){"로그 파일이 교체되었습니다. 다시 검색하세요"}}
     private fun run(job:Job) {

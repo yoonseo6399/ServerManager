@@ -7,8 +7,11 @@ const entry=()=>(history.state as Entry|null)||{};
 const same=(a:View,b:View)=>a.selected===b.selected&&a.tab===b.tab&&a.folder===b.folder&&a.editor===b.editor;
 const urlFor=(v:View)=>['runners','network','account','security','users','ai','integrations','system'].includes(v.tab)?'#'+v.tab:window.location.pathname+window.location.search;
 let position=0;
-/** Mirrors `view` into history (push on change) and calls `apply` when Back/Forward moves to another view. */
-export function useViewHistory(view:View,apply:(v:View)=>void){
+/**
+ * Mirrors `view` into history (push on change) and calls `apply` when Back/Forward moves to another view.
+ * `apply` returns the view it really opens. That is another one when the wanted server no longer exists.
+ */
+export function useViewHistory(view:View,apply:(v:View)=>View){
  const latest=useRef(view),applyRef=useRef(apply),restoring=useRef<View|null>(null);
  latest.current=view;applyRef.current=apply;
  // Dependent resets (selecting a server clears its folder/editor in a follow-up render) must not leave intermediate entries.
@@ -34,7 +37,7 @@ export function useViewHistory(view:View,apply:(v:View)=>void){
    const delta=(st.idx??position)-position;position=st.idx??position;
    if(same(st.view,latest.current))return;
    let ran=false;
-   navigateWithUnsaved(()=>{ran=true;restoring.current=st.view!;applyRef.current(st.view!);});
+   navigateWithUnsaved(()=>{ran=true;const shown=applyRef.current(st.view!);restoring.current=same(shown,latest.current)?null:shown;});
    if(!ran&&delta){ignore=true;position-=delta;history.go(-delta);}
   };
   window.addEventListener('popstate',on);return()=>window.removeEventListener('popstate',on);

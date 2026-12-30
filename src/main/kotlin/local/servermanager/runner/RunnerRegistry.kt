@@ -125,6 +125,7 @@ class RunnerRegistry(private val manager:ServerManager,private val auth:AuthStor
     @Synchronized fun registrant(id:String)=devices[id]?.registeredBy
     @Synchronized fun remoteUpdateSupported(id:String)=active(id)!=null && updates[id]?.phase?.let {it!="UNSUPPORTED"}==true
     @Synchronized fun updateStatus(id:String,status:RunnerUpdateStatus){if(active(id)!=null)updates[id]=status.validated()}
+    @Synchronized fun recovery(id:String)=updates[id]?.recovery
     @Synchronized fun validateUpdate(userId:String,id:String,pause:Boolean,version:String?=null):RunnerDevice {
         val user=auth.account(userId);require(user?.enabled==true && (user.owner || devices[id]?.registeredBy==userId)) {"기기 등록자 또는 소유자만 실행기를 업데이트할 수 있습니다"}
         check(active(id)!=null) {"폐기된 실행기입니다"}
@@ -183,11 +184,18 @@ class RunnerApi(private val registry:RunnerRegistry,private val auth:AuthStore,p
     @PostMapping("/{id}/update") fun update(@PathVariable id:String,@RequestBody request:RunnerUpdateRequest,authentication:Authentication,req:HttpServletRequest) {
         fresh(req)
         val device=registry.validateUpdate(authentication.name,id,request.pauseTransfer,request.version)
+        if(request.retryFailed){
+            val version=requireNotNull(request.version)
+            val owner=auth.account(authentication.name)
+            if(owner?.enabled!=true || !owner.owner)throw ResponseStatusException(HttpStatus.FORBIDDEN,"소유자만 검증된 실행기 버전을 다시 시도할 수 있습니다")
+            require(!request.pauseTransfer && registry.recovery(id)?.retryable(version)==true) {"현재 보류된 실행기 버전만 재시도할 수 있습니다"}
+        }
         if(request.version!=null)UpdateReleases.select(updates.releasesFor(device.version,registry.rollbackSupported(id)),request.version,request.allowPrerelease,request.allowRollback)
         registry.requestUpdate(authentication.name,id,request.pauseTransfer,request.version)
-        try {check(gateway.requestUpdate(id,request.pauseTransfer,request.version,request.allowPrerelease,request.allowRollback)) {"실행기 연결이 끊겼습니다. 다시 요청하세요"}}
+        try {check(if(request.retryFailed)gateway.retryVerified(id,requireNotNull(request.version),request.allowPrerelease,request.allowRollback)
+            else gateway.requestUpdate(id,request.pauseTransfer,request.version,request.allowPrerelease,request.allowRollback)) {"실행기 연결이 끊겼습니다. 다시 요청하세요"}}
         catch(e:Exception){registry.updateStatus(id,RunnerUpdateStatus("FAILED"));throw e}
-        audit.append(authentication.name,"runner signed update requested $id",200,"web")
+        audit.append(authentication.name,if(request.retryFailed)"runner verified retry requested $id ${request.version}" else "runner signed update requested $id",200,"web")
     }
     @PostMapping("/{id}/restart") fun restart(@PathVariable id:String,authentication:Authentication,req:HttpServletRequest):Map<String,Any?> {
         fresh(req)

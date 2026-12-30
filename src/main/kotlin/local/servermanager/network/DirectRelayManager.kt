@@ -55,14 +55,14 @@ class DirectRelayStore(private val directory:Path) {
         require(!Files.isSymbolicLink(directory) && !Files.isSymbolicLink(file) && !Files.isSymbolicLink(udpFile) && !Files.isSymbolicLink(voiceFile) && !Files.isSymbolicLink(modesFile))
         directory.createDirectories()
         runCatching {Files.setPosixFilePermissions(directory,PosixFilePermissions.fromString("rwx------"))}
-        disk=if(file.exists())mapper.readValue(file.readText()) else DirectRelayDisk()
+        disk=mapper.loadOptional(file,"직접 중계") {DirectRelayDisk()}
         val udp=runCatching {if(udpFile.isRegularFile() && udpFile.fileSize()<1024)mapper.readTree(udpFile.readText()) else null}.getOrNull()
         val voice=runCatching {if(voiceFile.isRegularFile() && voiceFile.fileSize()<65536)mapper.readTree(voiceFile.readText()) else null}.getOrNull()
-        if(voice?.path("revision")?.asLong(-1)==disk.revision)disk=disk.copy(config=disk.config.copy(voicechat=mapper.convertValue(voice.path("routes"),object:com.fasterxml.jackson.core.type.TypeReference<List<VoiceChatRelayConfig>>(){})))
+        if(voice?.path("revision")?.asLong(-1)==disk.revision)disk=disk.copy(config=disk.config.copy(voicechat=runCatching {mapper.convertValue(voice.path("routes"),object:com.fasterxml.jackson.core.type.TypeReference<List<VoiceChatRelayConfig>>(){})}.getOrDefault(emptyList())))
         if(udp?.path("revision")?.asLong(-1)==disk.revision)disk=disk.copy(config=disk.config.copy(sableUdpEnabled=udp.path("enabled").asBoolean(false)))
         // Like voice/UDP: revision-bound, so settings saved by an older manager fall back to the old all-HUB behaviour.
         val modes=runCatching {if(modesFile.isRegularFile() && modesFile.fileSize()<65536)mapper.readTree(modesFile.readText()) else null}.getOrNull()
-        if(modes?.path("revision")?.asLong(-1)==disk.revision)disk=disk.copy(config=disk.config.copy(runnerModes=mapper.convertValue(modes.path("modes"),object:com.fasterxml.jackson.core.type.TypeReference<Map<String,String>>(){}).filterValues {it in RelayMode.all}))
+        if(modes?.path("revision")?.asLong(-1)==disk.revision)disk=disk.copy(config=disk.config.copy(runnerModes=runCatching {mapper.convertValue(modes.path("modes"),object:com.fasterxml.jackson.core.type.TypeReference<Map<String,String>>(){})}.getOrDefault(emptyMap()).filterValues {it in RelayMode.all}))
     }
     @Synchronized fun config()=disk.config
     @Synchronized fun revision()=disk.revision

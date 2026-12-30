@@ -17,6 +17,8 @@ object GameHostControllerMain {
 /** Runs the real host entry point in its own JVM, as the installer-started service would. */
 object GameHostProcessMain {
     @JvmStatic fun main(args:Array<String>) {
+        // As if the Java this host runs on were another one than that of its controller.
+        args.firstOrNull {it.startsWith("--java=")}?.let {System.setProperty("java.runtime.version",it.substringAfter('='))}
         val service=GameHostService(Path.of(args[0]),args[1])
         if(!service.start())return
         // The command line must contain the marker the controller uses to recognise a host process.

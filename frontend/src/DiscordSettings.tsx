@@ -1,8 +1,10 @@
+import {DiscordCollaborationSettings} from "./DiscordCollaborationSettings";
 import {SaveBar} from './SaveBar';
 import {DiscordModulesSettings} from './DiscordModulesSettings';
 import {memo,useEffect,useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
+import {useFirstLoad} from './connection';
 type Grant={guildId:string;roleId:string;instanceId:string;canStart:boolean;canStop:boolean;canRestart:boolean};
 type Route={guildId:string;channelId:string;instanceId:string;errors:boolean;stops:boolean;starts:boolean;panel:boolean};
 type SuperAdmin={guildId:string;roleId:string};
@@ -17,7 +19,8 @@ export const DiscordSettings=memo(function DiscordSettings({instances}:Props){
  const [busy,setBusy]=useState(false),[dirty,setDirty]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const normalize=(value:Config):Config=>({...value,grants:value.grants.map(g=>({...g,canStop:g.canStop??false,canRestart:g.canRestart??false})),alerts:value.alerts.map(a=>({...a,panel:a.panel??false,starts:a.starts??true})),superAdmins:value.superAdmins||[]});
  async function load(){const value=await api<View>('/admin/discord');setView(value);setConfig(normalize(value.config));setToken('');setClearToken(false);setDirty(false);}
- useEffect(()=>{let stopped=false;let timer:ReturnType<typeof setTimeout>;load().catch(e=>setError(e.message));const poll=async()=>{try{if(!document.hidden){const value=await api<Status>('/admin/discord/status');if(!stopped)setStatus(value);}}catch{}finally{if(!stopped)timer=setTimeout(poll,5000);}};poll();return()=>{stopped=true;clearTimeout(timer);};},[]);
+ useFirstLoad(load,setError);
+ useEffect(()=>{let stopped=false;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{if(!document.hidden){const value=await api<Status>('/admin/discord/status');if(!stopped)setStatus(value);}}catch{}finally{if(!stopped)timer=setTimeout(poll,5000);}};poll();return()=>{stopped=true;clearTimeout(timer);};},[]);
  function change(value:Config){setConfig(value);setDirty(true);setNotice('');}
  async function run(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{try{await fn();}catch(e){if(!(e instanceof ApiError)||e.status!==428)throw e;await auth.login(true);await fn();}}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  const serverSelect=(id:string,onChange:(id:string)=>void,label:string)=><label>{label}<select value={id} onChange={e=>onChange(e.target.value)} required><option value="">서버 선택</option>{id&&!instances.some(i=>i.config.id===id)&&<option value={id}>삭제된 서버 · 규칙을 삭제하세요</option>}{instances.map(({config:i})=><option key={i.id} value={i.id}>{i.name}</option>)}</select></label>;
@@ -25,6 +28,7 @@ export const DiscordSettings=memo(function DiscordSettings({instances}:Props){
  {error&&<div role="alert" className="alert error-banner">{error}</div>}{notice&&<div role="status" className="notice alert">{notice}</div>}
  <div className="discord-status"><strong>{status?.state||'확인 중'}</strong><span>{status?.message}</span></div>
  <DiscordModulesSettings/>
+ <DiscordCollaborationSettings guilds={status?.guilds||[]}/>
  {status?.guilds.length!==0&&<p className="muted">연결된 Discord 서버: {status?.guilds.map(g=>`${g.name} (${g.id})`).join(', ')}</p>}
  <form id="discord-settings-form" onSubmit={e=>{e.preventDefault();if(!view)return;run(async()=>{const saved=await api<View>('/admin/discord','PUT',{config,revision:view.revision,token:token.trim()||null,clearToken});setView(saved);setConfig(normalize(saved.config));setToken('');setClearToken(false);setDirty(false);setNotice('Discord 설정을 저장했습니다. 연결 상태는 잠시 후 갱신됩니다.');setStatus(await api('/admin/discord/status'));});}}>
  <fieldset disabled={busy||!view} className="discord-fieldset">

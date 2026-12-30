@@ -11,7 +11,7 @@ class RuntimeUpdate(private val server:Path,private val history:Path,private val
     data class Status(val id:String,val state:String,val target:Target,val logs:List<String>,val backup:String?=null,val error:String?=null)
     private var current:Status?=null
     @Synchronized fun busy()=current?.state in setOf("PREPARING","INSTALLING","APPLYING")
-    @Synchronized fun status():Status=current ?: error("진행한 버전 변경 작업이 없습니다")
+    @Synchronized fun status():Status=current ?: error(NO_JOB)
     @Synchronized private fun update(state:String,line:String?=null,backup:String?=null,error:String?=null){val old=current!!;current=old.copy(state=state,logs=(old.logs+listOfNotNull(line)).takeLast(60),backup=backup ?: old.backup,error=error)}
     @Synchronized fun start(before:Instance,target:Target):Status {
         validate(before,target)
@@ -34,6 +34,8 @@ class RuntimeUpdate(private val server:Path,private val history:Path,private val
         return result
     }
     companion object {
+        /** Also the answer of older runners after a restart, so the text must not change. */
+        const val NO_JOB="진행한 버전 변경 작업이 없습니다"
         private val workers=Executors.newFixedThreadPool(2){r->Thread(r,"runtime-update").apply {isDaemon=true}}
         fun compareMinecraft(a:String,b:String):Int {val x=a.split('.').map(String::toInt);val y=b.split('.').map(String::toInt);return (0 until maxOf(x.size,y.size)).map {x.getOrElse(it){0}.compareTo(y.getOrElse(it){0})}.firstOrNull {it!=0} ?: 0}
         fun validate(before:Instance,target:Target){Launchers.validate(before.loader,target.minecraft,target.loaderVersion);require(compareMinecraft(target.minecraft,before.minecraft)>=0){"월드 손상을 막기 위해 Minecraft 다운그레이드는 지원하지 않습니다"};require(target.minecraft!=before.minecraft||target.loaderVersion!=before.loaderVersion){"이미 선택한 버전입니다"}}

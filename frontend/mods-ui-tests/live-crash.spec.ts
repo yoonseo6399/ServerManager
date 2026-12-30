@@ -14,7 +14,7 @@ for(const filtered of [false,true])for(const burst of [0,1200])test(`an immediat
   else if(path.endsWith('/log-files'))body=[];
   else if(path==='/api/log-filters/test')body={revision:0,config:{enabled:filtered,rules:{keywords:[],mods:[],onlyDebug:true},presets:[],activeId:null}};
   else if(path.endsWith('/log-window')){
-   reads++;expect(url.searchParams.get('path')).toBe('console.log');
+   reads++;expect(url.searchParams.get('path')).toBe('live.log');
    const from=Number(url.searchParams.get('from')),limit=Number(url.searchParams.get('limit'));
    const rows=lines.map((text,n)=>({no:n+1,text,kind:text.startsWith('Exception')||text.startsWith('Caused by:')?'error':'output'})).filter(row=>row.no>=from).slice(0,limit);
    const last=rows.at(-1)?.no||0;

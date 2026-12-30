@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -20,7 +19,7 @@ class DiscordPanelStore(private val directory:Path) {
         require(!Files.isSymbolicLink(directory) && !Files.isSymbolicLink(path))
         directory.createDirectories()
         Files.setPosixFilePermissions(directory,PosixFilePermissions.fromString("rwx------"))
-        records=if(path.exists()) mapper.readValue(path.readText()) else mutableMapOf()
+        records=mapper.loadOptional(path,"Discord 제어 패널 위치") {mutableMapOf()}
     }
     @Synchronized fun get(key:String)=records[key] ?: DiscordPanelRecord()
     @Synchronized fun change(key:String, f:(DiscordPanelRecord)->DiscordPanelRecord):DiscordPanelRecord {

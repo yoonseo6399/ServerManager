@@ -32,7 +32,13 @@ logging.level.local.servermanager.RunnerGateway=DEBUG
 EOF
 SERVER_MANAGER_DATA="$SM_RUNNERS_TEST_HOME/profiles" SERVER_MANAGER_HOME="$SM_RUNNERS_TEST_HOME/manager" "$SM_RUNNERS_TEST_JAVA" -jar "$SM_RUNNERS_TEST_JAR" --spring.config.location="file:$SM_RUNNERS_TEST_HOME/test.properties" >"$SM_RUNNERS_TEST_HOME/manager.log" 2>&1 &
 manager_pid=$!
-cleanup(){ kill -TERM "$manager_pid" 2>/dev/null || true; wait "$manager_pid" 2>/dev/null || true; }
+cleanup(){
+ kill -TERM "$manager_pid" 2>/dev/null || true; wait "$manager_pid" 2>/dev/null || true
+ # The resident hosts outlive the app on purpose, and launchd would start them again for ever. Only those of this fixture have its folder in their command line.
+ for label in $(launchctl list | awk '/local\.servermanager\.game-host\./{print $3}'); do
+  if launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -qF "$SM_RUNNERS_TEST_HOME/"; then launchctl remove "$label" || true; fi
+ done
+}
 trap cleanup EXIT
 ready=false
 for attempt in $(seq 1 60); do

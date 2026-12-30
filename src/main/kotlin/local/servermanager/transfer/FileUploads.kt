@@ -28,13 +28,17 @@ private class UploadCancelled:RuntimeException("업로드가 취소되었습니�
 /** Disk-backed status outlives browser requests. Only a completed staged file may enter the writer. */
 @Service
 class FileUploads(private val manager:ServerManager,private val remote:RemoteFiles,private val accounts:AuthStore) {
+    private val logger=org.slf4j.LoggerFactory.getLogger(FileUploads::class.java)
     private val mapper=jacksonObjectMapper()
     private val directory=manager.root.resolve("file-uploads").also {it.createDirectories();require(!Files.isSymbolicLink(it))}
     private val jobs=linkedMapOf<String,SavedFileUpload>()
     private val workers=Executors.newFixedThreadPool(2)
     private val running=mutableSetOf<String>()
     private var closing=false
-    companion object {const val MAX=256L*1024*1024;private val TERMINAL=setOf("COMPLETE","CANCELLED","FAILED")}
+    private var unsaved=false
+    /** Uploads whose runner went away before anything was applied, and since when. They are sent again from the start. */
+    private val waiting=mutableMapOf<String,Long>()
+    companion object {const val MAX=256L*1024*1024;private val TERMINAL=setOf("COMPLETE","CANCELLED","FAILED");private val WAIT=java.util.concurrent.TimeUnit.MINUTES.toNanos(15)}
     init {
         directory.listDirectoryEntries().filter {it.isDirectory(LinkOption.NOFOLLOW_LINKS) && validToken(it.name)}.forEach {dir->
             runCatching {
@@ -42,15 +46,21 @@ class FileUploads(private val manager:ServerManager,private val remote:RemoteFil
                 val saved=mapper.readValue(file.readText(),SavedFileUpload::class.java);require(saved.status.token==dir.name)
                 val s=saved.status
                 val recovered=if(s.phase in TERMINAL)s else s.copy(phase="FAILED",message=if(s.phase=="APPLYING")"관리웹이 재시작되었습니다. 파일 반영 여부를 확인한 뒤 다시 업로드하세요" else "관리웹 재시작으로 업로드가 중단되었습니다. 다시 업로드하세요",updatedAt=Instant.now().toString())
-                jobs[s.token]=saved.copy(status=recovered);persist(s.token);payload(s.token).deleteIfExists()
-            }
+                jobs[s.token]=saved.copy(status=recovered);keep(s.token);payload(s.token).deleteIfExists()
+            }.onFailure {jobs.remove(dir.name);dir.deleteTree()} // Nothing can continue an upload from before the restart, and nobody could see or remove this one.
         }
     }
     private fun validToken(token:String)=runCatching {UUID.fromString(token).toString()==token}.getOrDefault(false)
     private fun payload(token:String)=directory.resolve(token).resolve("content.part")
     private fun persist(token:String){val job=jobs.getValue(token);atomicText(directory.resolve(token).resolve("status.json"),mapper.writeValueAsString(job))}
+    /** The record is read only after a restart, so an upload neither fails nor hangs because it could not be written. */
+    private fun keep(token:String) {
+        val failure=runCatching {persist(token)}.exceptionOrNull()
+        if(failure!=null && !unsaved)logger.warn("업로드 상태를 저장하지 못했습니다. 업로드는 계속합니다: {}",failure.toString())
+        unsaved=failure!=null
+    }
     private fun change(token:String,update:(FileUploadStatus)->FileUploadStatus):FileUploadStatus {
-        val saved=jobs.getValue(token);val status=update(saved.status).copy(updatedAt=Instant.now().toString(),revision=saved.status.revision+1);jobs[token]=saved.copy(status=status);persist(token);return status
+        val saved=jobs.getValue(token);val status=update(saved.status).copy(updatedAt=Instant.now().toString(),revision=saved.status.revision+1);jobs[token]=saved.copy(status=status);keep(token);return status
     }
     private fun access(owner:String,id:String){if(!accounts.allowed(owner,id,true))throw ResponseStatusException(HttpStatus.FORBIDDEN,"파일 변경 권한이 없습니다");manager.instance(id)}
     private fun owned(owner:String,id:String,token:String):SavedFileUpload {
@@ -111,15 +121,30 @@ class FileUploads(private val manager:ServerManager,private val remote:RemoteFil
     }
     @Synchronized fun dismiss(owner:String,id:String,token:String) {
         check(owned(owner,id,token).status.phase in TERMINAL) {"진행 중인 업로드는 먼저 취소하세요"}
-        jobs[token]=jobs.getValue(token).copy(dismissed=true);persist(token)
+        jobs[token]=jobs.getValue(token).copy(dismissed=true);keep(token)
     }
-    @Synchronized private fun dispatch() {
+    /** What waits for its runner is only tried [again] every two seconds or after another upload got through, never in a tight loop. */
+    @Synchronized private fun dispatch(again:Boolean=false) {
         if(closing)return
         for(saved in jobs.values.toList()) {
-            val s=saved.status;if(s.phase!="QUEUED" || s.instanceId in running || running.size>=2)continue
+            val s=saved.status;if(s.phase!="QUEUED" || s.instanceId in running || running.size>=2 || s.token in waiting && !(again && reachable(s.instanceId)))continue
             running.add(s.instanceId);change(s.token){it.copy(phase="TRANSFERRING",message="실행기로 파일 전송 중")}
             workers.submit {run(s.token)}
         }
+    }
+    /** A server that is gone counts as reachable: the next attempt then says so instead of waiting. */
+    private fun reachable(id:String)=runCatching {!remote.filesRemote(id) || remote.ready(id)}.getOrDefault(true)
+    @Scheduled(fixedDelay=2000) fun resume()=resume(System.nanoTime())
+    @Synchronized internal fun resume(now:Long) {
+        waiting.toMap().forEach {(token,since)->
+            val phase=jobs[token]?.status?.phase
+            if(phase==null || phase in TERMINAL)waiting.remove(token)
+            else if(phase=="QUEUED" && now-since>WAIT) {
+                waiting.remove(token);payload(token).deleteIfExists()
+                change(token){it.copy(phase="FAILED",message="실행기가 15분 안에 다시 연결되지 않아 업로드를 중단했습니다. 실행기를 확인한 뒤 다시 업로드하세요")}
+            }
+        }
+        if(waiting.isNotEmpty())dispatch(again=true)
     }
     private fun run(token:String) {
         val saved=synchronized(this){jobs.getValue(token)};val id=saved.status.instanceId
@@ -134,9 +159,18 @@ class FileUploads(private val manager:ServerManager,private val remote:RemoteFil
             }
             synchronized(this){change(token){it.copy(phase="COMPLETE",transferred=it.size,message="업로드 완료 · 다음 서버 시작부터 적용")}}
         } catch(e:Exception) {
-            synchronized(this){if(jobs.getValue(token).status.phase!="CANCELLED")change(token){it.copy(phase="FAILED",message=((if(it.phase=="APPLYING")"반영 결과를 확인하지 못했습니다. 파일을 확인하세요: " else "")+(e.message ?: "파일 업로드 실패")).take(500))}}
+            synchronized(this){
+                val phase=jobs.getValue(token).status.phase;val now=System.nanoTime()
+                if(phase=="TRANSFERRING" && e is RunnerUnavailable && !closing && now-waiting.getOrPut(token){now}<WAIT)
+                    change(token){it.copy(phase="QUEUED",transferred=0,message="실행기 연결을 기다리는 중 · 연결되면 처음부터 다시 보냅니다")}
+                else if(phase!="CANCELLED")change(token){it.copy(phase="FAILED",message=((if(it.phase=="APPLYING")"반영 결과를 확인하지 못했습니다. 파일을 확인하세요: " else "")+(e.message ?: "파일 업로드 실패")).take(500))}
+            }
         } finally {
-            synchronized(this){payload(token).deleteIfExists();running.remove(id);dispatch()}
+            synchronized(this){
+                running.remove(id);val phase=jobs.getValue(token).status.phase
+                if(phase in TERMINAL)runCatching {payload(token).deleteIfExists()}
+                dispatch(again=phase=="COMPLETE")
+            }
         }
     }
     @Scheduled(fixedDelay=60000) @Synchronized fun cleanup() {
@@ -144,7 +178,7 @@ class FileUploads(private val manager:ServerManager,private val remote:RemoteFil
         jobs.values.toList().forEach {saved->
             val s=saved.status;val age=java.time.Duration.between(Instant.parse(s.updatedAt),now).seconds
             if(s.phase=="RECEIVING" && age>900){change(s.token){it.copy(phase="CANCELLED",message="전송이 중단되어 업로드를 취소했습니다")};payload(s.token).deleteIfExists()}
-            if(s.phase in TERMINAL && age>86400 && s.instanceId !in running){directory.resolve(s.token).toFile().deleteRecursively();jobs.remove(s.token)}
+            if(s.phase in TERMINAL && age>86400 && s.instanceId !in running){directory.resolve(s.token).deleteTree();jobs.remove(s.token)}
         }
     }
     @PreDestroy fun close(){synchronized(this){closing=true};workers.shutdownNow();workers.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS)}

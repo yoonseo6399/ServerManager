@@ -73,9 +73,12 @@ class WebDavSync(private val manager:ServerManager,private val settings:WebDavSe
     private val mapper=jacksonObjectMapper()
     private val executor=Executors.newSingleThreadExecutor()
     private val running=mutableSetOf<String>()
+    private val again=mutableSetOf<String>()
     private val successes=mutableMapOf<String,String>()
     private val errors=mutableMapOf<String,String>()
     private val subscription=manager.onSignal { signal -> if(signal.kind in setOf("stop","import","snapshot")) {
+        // A server on this computer starts again right after this; copying it now would block that start. Its next real stop is copied.
+        if(signal.exit?.reason=="RESTART" && manager.instance(signal.instanceId).runnerId==null)return@onSignal
         if(!manager.backgroundPending(signal.instanceId) && manager.instance(signal.instanceId).syncEnabled() && !manager.runtime(signal.instanceId).diagnosticActive && settings.view().config.enabled) runCatching { schedule(signal.instanceId) }
         else manager.remoteCloudReady(signal.instanceId)
     } }
@@ -87,13 +90,16 @@ class WebDavSync(private val manager:ServerManager,private val settings:WebDavSe
     @Synchronized fun schedule(id:String) {
         check(manager.instance(id).syncEnabled()) {"서버 파일 동기화가 꺼져 있습니다"}
         require(settings.view().config.enabled) { "WebDAV 동기화가 꺼져 있습니다" }
-        if(!running.add(id)) return
+        // The copy under way may already have passed the files this request is about.
+        if(!running.add(id)) { again.add(id);return }
         executor.submit {
             try { syncNow(id);synchronized(this) { successes[id]=Instant.now().toString();errors.remove(id) };manager.remoteCloudReady(id) }
             catch(e:Exception) { synchronized(this) { errors[id]=e.message?.take(300) ?: "동기화 실패" } }
-            finally { synchronized(this) { running.remove(id) } }
+            // A server that runs again in the meantime is copied after its next stop.
+            finally { synchronized(this) { running.remove(id);if(again.remove(id)) runCatching { if(stopped(id)) schedule(id) } } }
         }
     }
+    private fun stopped(id:String)=manager.view(id)["state"].toString() !in setOf("RUNNING","STARTING","STOPPING","INSTALLING","IMPORTING")
     fun syncNow(id:String):CloudManifest {
         check(!manager.backgroundPending(id)) {"최신 종료 복사본 전송 후 클라우드에 반영할 수 있습니다"}
         check(manager.instance(id).syncEnabled()) {"서버 파일 동기화가 꺼져 있습니다"}
@@ -105,8 +111,7 @@ class WebDavSync(private val manager:ServerManager,private val settings:WebDavSe
         try {return syncFiles(id,directory)}finally {runtime.cloudSyncActive=false}
     }
     private fun syncFiles(id:String,directory:Path):CloudManifest {
-        val state=manager.view(id)["state"].toString()
-        check(state !in setOf("RUNNING","STARTING","STOPPING","INSTALLING","IMPORTING")) { "서버가 완전히 종료된 뒤 동기화할 수 있습니다" }
+        check(stopped(id)) { "서버가 완전히 종료된 뒤 동기화할 수 있습니다" }
         val (config,password)=settings.credentials() ?: error("WebDAV 설정이 없습니다")
         val client=WebDavClient(config,password)
         val base="instances/$id"
@@ -161,5 +166,6 @@ class WebDavSync(private val manager:ServerManager,private val settings:WebDavSe
         val tmp=Files.createTempFile(path.parent,".sync-",".tmp")
         try { tmp.writeText(generation+"\n");Files.move(tmp,path,ATOMIC_MOVE,REPLACE_EXISTING) } finally { tmp.deleteIfExists() }
     }
-    @PreDestroy fun close() { subscription.close();executor.shutdown() }
+    /** An upload that is cut off here changes nothing in the cloud: the manifest is written last. */
+    @PreDestroy fun close() { subscription.close();executor.shutdownNow() }
 }

@@ -1,9 +1,10 @@
 import {test,expect,Page} from '@playwright/test';
+import {fallback} from '../test-fallback';
 
 async function fixture(page:Page,{state='STOPPED',canManage=true}={}) {
  const previews:any[]=[],toggles:any[]=[];let forbidden=false,revision='r';
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),path=url.pathname;let body:any={};
+  const url=new URL(route.request().url()),path=url.pathname;let body:any=fallback(path);
   if(path==='/api/auth/session')body={appVersion:'fixture',user:{id:'user',name:'User',owner:canManage,permissions:{test:'READ'}},csrf:'fixture',origin:url.origin,publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')body=[{config:{id:'test',name:'모드 검증',loader:'NeoForge',minecraft:'1.21.1',port:25565,memoryMb:1024},state,pid:null}];
   else if(path==='/api/memory')body={totalMb:16000,freeMb:8000,reservedMb:1600,maxHeapMb:14400,startableHeapMb:14400};

@@ -210,7 +210,9 @@ class DiscordMusicPlayback internal constructor(private val manager: AudioPlayer
         synchronized(session) {
         val active=audio.connectedChannel?.id ?: session.channelId
         check(active==null || active==channel.id) { "봇이 다른 음성 채널에서 사용 중입니다." }
-        if (active == channel.id) return "이미 ${channel.name} 음성 채널에 연결했거나 연결 중입니다."
+        if (session.channelId == channel.id) return "이미 ${channel.name} 음성 채널에 연결했거나 연결 중입니다."
+        // After a timeout this session was dropped, but Discord's library reconnects on its own. The new session still needs its sound attached then.
+        val connected=audio.connectedChannel!=null
         session.channelId=channel.id
         changed(guild.id)
         audio.connectionListener=object:net.dv8tion.jda.api.audio.hooks.ConnectionListener {
@@ -233,6 +235,7 @@ class DiscordMusicPlayback internal constructor(private val manager: AudioPlayer
             }
             override fun isOpus() = true
         }
+        if(connected)return "이미 ${channel.name} 음성 채널에 연결되어 있습니다."
         try {audio.openAudioConnection(channel)} catch(e:Exception) {session.channelId=null;throw e}
         return "${channel.name} 음성 채널에 연결합니다."
         }

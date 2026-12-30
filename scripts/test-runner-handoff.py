@@ -80,13 +80,14 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--bootstrap-jar',type=pathlib.Path,help='shipped runner-bootstrap.jar to test instead of this checkout')
     parser.add_argument('--runner-jar',type=pathlib.Path,help='built server-manager.jar to run as the real bundled runner (real-handoff, real-orphan)')
     parser.add_argument('--runner-version',default=(ROOT/'VERSION').read_text().strip(),help='version embedded in --runner-jar')
-    args=parser.parse_args();external=args.bootstrap_jar is not None
+    parser.add_argument('--candidate',action='store_true',help='enforce current recovery contract on a packaged launcher')
+    args=parser.parse_args();external=args.bootstrap_jar is not None and not args.candidate
     with tempfile.TemporaryDirectory(prefix='sm-runner-handoff-') as folder:
         work=pathlib.Path(folder);classes=work/'classes';classes.mkdir()
         (work/'HandoffFixture.java').write_text(CHILD);(work/'ChildPids.java').write_text(CHILD_PIDS)
         run(tool('javac'),'--release','21','-d',classes,work/'HandoffFixture.java',work/'ChildPids.java')
         bootstrap=work/'runner-bootstrap.jar'
-        if external:shutil.copy2(args.bootstrap_jar,bootstrap)
+        if args.bootstrap_jar:shutil.copy2(args.bootstrap_jar,bootstrap)
         else:
             bclasses=work/'bclasses';bclasses.mkdir()
             run(tool('javac'),'--release','21','-d',bclasses,ROOT/'packaging/runner/RunnerBootstrap.java')
@@ -192,7 +193,7 @@ def main():
             try:
                 # previous.txt replaced by a non-empty directory: the package verifies, but the pointer write fails.
                 (updates/'previous.txt').unlink();(updates/'previous.txt').mkdir();(updates/'previous.txt/keep').write_text('x')
-                wait(lambda:reached(home)==[old],'bundled start');time.sleep(3.5);(home/'handoff-allowed').write_text('1')
+                wait(lambda:reached(home)==[old],'bundled start');(home/'handoff-allowed').write_text('1')
                 wait(lambda:(home/'handoff-error.txt').exists(),'pointer failure recorded')
                 wait(lambda:len(reached(home))>=2,'same supervisor relaunched a child')
                 assert proc.poll() is None and reached(home)[1]==old and text(updates/'active.txt')==old
@@ -207,7 +208,9 @@ def main():
             try:
                 wait(lambda:reached(home)==[new],'real runner exits 75 and the supervisor starts the signed target',timeout=120)
                 assert text(updates/'active.txt')==new and text(updates/'previous.txt')==old and not (updates/'pending.txt').exists()
-                journal=json.loads((updates/'activation.json').read_text())
+                journalPath=updates/'supervised-activation.json'
+                if external and not journalPath.exists():journalPath=updates/'activation.json'
+                journal=json.loads(journalPath.read_text())
                 assert (journal['from'],journal['to'])==(old,new) and journal['startedMillis']>0
                 results.append(f'real-handoff: server-manager.jar --runner {old} handed off on exit 75, supervisor verified and started signed {new}, journal from/to/startedMillis written')
             finally:cleanup(home,proc)
@@ -218,6 +221,19 @@ def main():
                 wait(lambda:'Server Manager' in (text(home/'logs/runner.log') or ''),'real runner started',timeout=120)
                 wait(lambda:children(proc.pid),'runner child visible',timeout=30);child=children(proc.pid)[0]
                 time.sleep(4);hard_kill(proc.pid);proc.wait(timeout=15)
+                if args.candidate:
+                    # No live supervisor lock remains. The replacement must respect
+                    # the independent controller lease even if the PID record is stale.
+                    (updates/'controller.txt').write_text('999999999|1')
+                    pkg=home.parent/'package'
+                    env=dict(os.environ,SERVER_MANAGER_RUNNER_HOME=str(home),RUNNER_PACKAGE_HOME=str(pkg),SERVER_MANAGER_GAME_HOST='off')
+                    probe=subprocess.Popen([tool('java'),'-jar',str(pkg/'runner-bootstrap.jar')],env=env)
+                    try:
+                        wait(lambda:'CONTROLLER_ALIVE' in (text(updates/'recovery.txt') or ''),'the next supervisor notices the living controller')
+                        time.sleep(6);assert probe.poll() is None,'it waits for the end of that controller'
+                        assert pid_alive(child) and (text(home/'logs/runner.log') or '').count('Server Manager 실행기 대기 시작')==1
+                    finally:
+                        if probe.poll() is None:probe.terminate();probe.wait(timeout=10)
                 stage(home,new)
                 wait(lambda:'SUPERVISOR_MISSING' in (text(updates/'components.json') or ''),'runner reports missing supervisor',timeout=90)
                 time.sleep(8)

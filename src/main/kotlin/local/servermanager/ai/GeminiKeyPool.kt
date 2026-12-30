@@ -2,7 +2,6 @@ package local.servermanager
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import java.nio.channels.FileChannel
 import java.nio.file.Path
 import java.nio.file.Files
@@ -23,7 +22,7 @@ class GeminiKeyPoolStore(val directory:Path,private val legacy:()->String?={Agen
     private val file=directory.resolve("key-pool.json")
     fun configs():List<PoolKeyConfig> {
         check(!Files.isSymbolicLink(file))
-        val list:List<PoolKeyConfig> = if(file.exists())mapper.readValue(file.readText()) else if(!legacy().isNullOrBlank())listOf(PoolKeyConfig("default","default")) else emptyList()
+        val list:List<PoolKeyConfig> = mapper.loadOptional(file,"Gemini API 키 목록") {if(!legacy().isNullOrBlank())listOf(PoolKeyConfig("default","default")) else emptyList()}
         validate(list);return list
     }
     private fun validate(list:List<PoolKeyConfig>) {
@@ -82,7 +81,7 @@ class GeminiQuotaTracker(private val store:GeminiKeyPoolStore,private val model:
         require(!Files.isSymbolicLink(lockPath) && !Files.isSymbolicLink(state))
         FileChannel.open(lockPath,CREATE,WRITE).use {channel -> channel.lock().use {
             Files.setPosixFilePermissions(lockPath,PosixFilePermissions.fromString("rw-------"))
-            val ledger:PoolLedger=if(state.exists())mapper.readValue(state.readText()) else PoolLedger()
+            val ledger:PoolLedger=mapper.loadOptional(state,"Gemini 사용량 기록") {PoolLedger()}
             val result=block(ledger)
             store.writePrivate(state,mapper.writeValueAsString(ledger));result
         } }

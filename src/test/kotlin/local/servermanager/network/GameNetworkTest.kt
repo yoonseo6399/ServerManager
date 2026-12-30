@@ -79,6 +79,29 @@ class GameNetworkTest {
         assertFails {client.upsert(name,"A","203.0.113.2",tag="foreign:b:A")};assertEquals(2,changes)
         client.upsert(name,"A","203.0.113.2",tag="owned:a:A");assertEquals(3,changes)
     }
+    @Test fun `a record of the user's own under one address does not keep other servers from their address`() {
+        val manager=org.mockito.Mockito.mock(ServerManager::class.java);org.mockito.Mockito.`when`(manager.root).thenReturn(temp)
+        fun row(id:String)=mapOf<String,Any?>("config" to Instance(id,id,loaderVersion="21",port=25565,memoryMb=512,javaPath="java"))
+        org.mockito.Mockito.`when`(manager.list()).thenReturn(listOf(row("a"),row("b")));org.mockito.Mockito.`when`(manager.unreadableServers()).thenReturn(mapOf("c" to "damaged"))
+        val network=GameNetwork(manager);val mapper=jacksonObjectMapper();val written=mutableListOf<String>();val removed=mutableListOf<String>()
+        var foreign=setOf("alpha.server.example.com")
+        network.store.save(GameNetworkSave(config().copy(cloudflareEnabled=true,zoneId="a".repeat(32),targetHost="203.0.113.10",labels=mapOf("a" to "alpha","b" to "beta","c" to "gamma")),0,"fake_cloudflare_token_for_test_only"),setOf("a","b","c"))
+        val tag=network.store.ownerTag();val id="12345678-1234-1234-1234-123456789abc"
+        val existing=listOf(mapOf("id" to "gamma","type" to "A","name" to "gamma.server.example.com","comment" to "$tag$id:A"),mapOf("id" to "stale","type" to "A","name" to "old.server.example.com","comment" to "$tag$id:A"))
+        network.dns={token,zone->CloudflareDns(token,zone) {method,path,body->
+            val name=java.net.URLDecoder.decode(path.substringAfter("name=","").substringBefore('&'),Charsets.UTF_8)
+            when(method) {
+                "GET"->mapper.valueToTree(mapOf("success" to true,"result" to if(name.isEmpty())existing else if(name in foreign)listOf(mapOf("id" to "x","type" to "A","name" to name,"content" to "198.51.100.1","comment" to "mine")) else emptyList<Any>(),"result_info" to mapOf("total_pages" to 1)))
+                "DELETE"->{removed.add(path.substringAfter('/'));mapper.valueToTree(mapOf("success" to true))}
+                else->{written.add(body!!.path("name").asText());mapper.valueToTree(mapOf("success" to true,"result" to body))}
+            }
+        }}
+        network.synchronizeDns(true)
+        assertEquals(listOf("beta.server.example.com","_minecraft._tcp.beta.server.example.com"),written)
+        assertContains(network.dnsMessage,"alpha.server.example.com");assertTrue(removed.isEmpty(),"nothing is cleaned up from an incomplete picture")
+        foreign=emptySet();written.clear();network.synchronizeDns(true)
+        assertTrue("alpha.server.example.com" in written);assertEquals(listOf("stale"),removed,"a server that could not be loaded keeps its address")
+    }
     @Test fun `DNS cleanup preserves manual and other installation records and cancels on edits`() {
         val mapper=jacksonObjectMapper();val tag="ServerManager:installation:"
         val id="12345678-1234-1234-1234-123456789abc";val removed=mutableListOf<String>()

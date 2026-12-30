@@ -20,12 +20,16 @@ object FakeGameMain {
         val dir=Path.of(args[0])
         java.nio.file.Files.writeString(dir.resolve("launches.txt"),ProcessHandle.current().pid().toString()+"\n",java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.APPEND)
         println("Done (1.0s)! For help, type \"help\"")
-        val chatter=args.getOrNull(1)=="chatter"
-        if(chatter)Thread {var n=0;while(true){Thread.sleep(150);println("tick ${n++}")}}.also {it.isDaemon=true}.start()
+        when(args.getOrNull(1)) {
+            "chatter","busy-stop" -> Thread {var n=0;while(true){Thread.sleep(150);println("tick ${n++}")}}.also {it.isDaemon=true}.start()
+            "burst" -> Thread {var n=0;while(true){println("tick ${n++}");java.util.concurrent.locks.LockSupport.parkNanos(200_000)}}.also {it.isDaemon=true}.start()
+            "flood" -> {val text="x".repeat(200);repeat(100_000){println("$it $text")};java.nio.file.Files.writeString(dir.resolve("flood-done"),"done")}
+            "brief" -> {Thread.sleep(700);println("last words");kotlin.system.exitProcess(7)}
+        }
         val input=System.`in`.bufferedReader()
         while(true) {
             val line=input.readLine() ?: break
-            if(line=="stop"){println("Stopping server");break}
+            if(line=="stop"){println("Stopping server");if(args.getOrNull(1)=="busy-stop")repeat(20_000){println("Saving chunk $it")};break}
             println("echo:$line")
         }
     }

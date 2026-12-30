@@ -5,12 +5,17 @@ import {FileEditor,type EditableFile} from './FileEditor';
 import {SaveBar,navigateWithUnsaved} from './SaveBar';
 import {droppedFiles,type UploadItem} from './dropFiles';
 import {uploadBatch} from './UploadProgress';
+import {RETRY_PAUSE} from './connection';
 import {FolderDownloadButton} from './FolderDownloadButton';
 
 type Entry={name:string;path:string;directory:boolean;size:number};
-type Props={id:string;name:string;folder:string;editorPath:string|null;canManage:boolean;blocked:boolean;directory:string;remote:boolean;onFolder:(path:string)=>void;onEditor:(path:string|null)=>void;children?:ReactNode};
-/** All file responses and mutations belong to this server. Remount when the server changes. */
-export function FileBrowser({id,name,folder,editorPath,canManage,blocked,directory,remote,onFolder,onEditor,children}:Props){
+type Props={id:string;name:string;folder:string;editorPath:string|null;canManage:boolean;blocked:boolean;directory:string;remote:boolean;settled:number;onFolder:(path:string)=>void;onEditor:(path:string|null)=>void;children?:ReactNode};
+/**
+ * All file responses and mutations belong to this server. Remount when the server changes.
+ * `settled` grows when something else has just finished replacing the files, and the list is read again. The same happens when the server moves
+ * to another place (`remote`), because these are other files.
+ */
+export function FileBrowser({id,name,folder,editorPath,canManage,blocked,directory,remote,settled,onFolder,onEditor,children}:Props){
  const [listing,setListing]=useState<{folder:string;rows:Entry[]}|null>(null),[loading,setLoading]=useState(true),[listError,setListError]=useState('');
  const [file,setFile]=useState<EditableFile|null>(null),[reading,setReading]=useState(false),[readError,setReadError]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[progress,setProgress]=useState(''),[dragging,setDragging]=useState(false),[page,setPage]=useState(0);
@@ -18,13 +23,21 @@ export function FileBrowser({id,name,folder,editorPath,canManage,blocked,directo
  const input=useRef<HTMLInputElement>(null);
  const endpoint=(suffix:string)=>`/instances/${id}/${suffix}`;
  useEffect(()=>()=>{alive.current=false;listSequence.current++;readSequence.current++;},[]);
- async function load(){
-  const target=folder,sequence=++listSequence.current;setLoading(true);setListError('');
-  try{const rows=await api<Entry[]>(endpoint('files')+'?path='+encodeURIComponent(target));if(alive.current&&sequence===listSequence.current&&location.current.folder===target)setListing({folder:target,rows});}
-  catch(e){if(alive.current&&sequence===listSequence.current&&location.current.folder===target)setListError((e as Error).message);}
-  finally{if(alive.current&&sequence===listSequence.current)setLoading(false);}
+ async function load(attempts=1){
+  const target=folder,sequence=++listSequence.current,wanted=()=>alive.current&&sequence===listSequence.current&&location.current.folder===target;setLoading(true);setListError('');
+  for(;;){
+   try{const rows=await api<Entry[]>(endpoint('files')+'?path='+encodeURIComponent(target));if(wanted())setListing({folder:target,rows});break;}
+   catch(e){if(!wanted())break;if(--attempts<=0){setListError((e as Error).message);break;}await new Promise(resolve=>setTimeout(resolve,RETRY_PAUSE));if(!wanted())break;}
+  }
+  if(alive.current&&sequence===listSequence.current)setLoading(false);
  }
  useEffect(()=>{setPage(0);void load();return()=>{listSequence.current++;};},[folder]);
+ const before=useRef({settled,remote});
+ useEffect(()=>{
+  const finished=settled>before.current.settled,moved=remote!==before.current.remote;before.current={settled,remote};
+  // The runner is still closing an import when the manager already reports it as complete, and refuses the list until then.
+  if(finished||moved)void load(finished?10:1);
+ },[settled,remote]);
  async function read(){
   const path=editorPath,sequence=++readSequence.current;setFile(null);setReadError('');if(path===null){setReading(false);return;}
   setReading(true);

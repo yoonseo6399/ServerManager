@@ -10,7 +10,6 @@ import java.net.http.HttpResponse
 import java.net.http.WebSocket
 import java.nio.ByteBuffer
 import java.io.ByteArrayOutputStream
-import java.io.FileOutputStream
 import java.io.PrintStream
 import java.nio.charset.StandardCharsets
 import java.net.Socket
@@ -47,6 +46,8 @@ data class RunnerIdentity(val managerUrl:String,val id:String,val name:String,va
 object RunnerMain {
     private val mapper=jacksonObjectMapper()
     private val home=Path.of(System.getenv("SERVER_MANAGER_RUNNER_HOME") ?: Path.of(System.getProperty("user.home"),".servermanager-runner").toString()).toAbsolutePath().normalize()
+    // Keep the channel strongly reachable for the entire lifetime, including orphaned operation.
+    private var controllerLease:java.nio.channels.FileLock?=null
     private val identityFile=home.resolve("identity.json")
     private fun privateFile(path:Path,bytes:ByteArray) {
         path.parent.createDirectories()
@@ -69,12 +70,17 @@ object RunnerMain {
             "--runner-status" in args -> {
                 val identity=if(identityFile.exists()) mapper.readValue<RunnerIdentity>(identityFile.readText()) else null
                 println(identity?.let { "${it.name} (${it.id}) · ${it.managerUrl}" } ?: "등록되지 않은 실행기")
+                println(mapper.writeValueAsString(RunnerRecovery.read(home,RunnerAgent.version(),
+                    home.resolve("updates/recovery.txt").isRegularFile())))
             }
             else -> {
+                home.createDirectories()
+                val lease=java.nio.channels.FileChannel.open(home.resolve("controller.lock"),java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.WRITE)
+                controllerLease=lease.tryLock() ?: error("실행기 제어 계층이 이미 동작 중입니다")
                 println("Server Manager 실행기 대기 시작")
                 if(!identityFile.exists()) println("이 컴퓨터는 아직 등록되지 않았습니다. 관리 웹의 ‘서버 실행기’에서 패스키로 코드를 발급하고 pair.command / pair.cmd로 등록하세요.")
                 // A control layer that cannot talk to a host owning a live game must not report healthy; the supervisor
-                // then restores the previous version instead of leaving the game without a controller.
+                // retries this controller before considering a verified fallback for a trial.
                 val preflight=HostLifecycle.preflight(home)
                 if(!preflight.ok) {
                     UpdateCoordinator(home).update(UpdateComponents.RUNNER_CONTROL,RunnerAgent.version(),null,"FAILED",error=preflight.detail ?: preflight.reason)
@@ -92,7 +98,12 @@ object RunnerMain {
                         try {next.initializeController(::ready)} catch(e:Exception) {System.err.println("상주 서비스 초기화 실패: ${e.javaClass.simpleName}");kotlin.system.exitProcess(3)}
                         agent=next;currentId=identity.id
                     }
-                    try { agent!!.connectLoop() }
+                    val connecting=System.nanoTime()
+                    try {
+                        agent!!.connectLoop()
+                        // A manager that ends each new connection at once must not be called again without a pause.
+                        if(System.nanoTime()-connecting<TimeUnit.SECONDS.toNanos(5))Thread.sleep(2000)
+                    }
                     catch(e:Exception) { System.err.println("${java.time.Instant.now()} 중앙 서버 연결 대기: ${relayError(e)}");Thread.sleep(5000) }
                     if(agent!!.restartForUpdate()) kotlin.system.exitProcess(75)
                 }
@@ -181,7 +192,13 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         if(stage!=null){
             val previous=coordinator.current(UpdateComponents.RUNNER_CONTROL)
             val reason=if(stage=="WAITING")(previous?.waitReason ?: if(state.phase=="READY")"APPLY_WHEN_SAFE" else "CONDITIONS")else null
-            coordinator.update(UpdateComponents.RUNNER_CONTROL,version(),state.latest,stage,waitReason=reason,error=if(stage=="FAILED")"업데이트 확인·다운로드·검증 실패 (상세는 실행기 로그)" else null)
+            val held=state.recovery?.takeIf {it.blockedVersion!=null && it.blockedVersion==state.latest}
+            val error=when {
+                stage!="FAILED" -> null
+                held!=null -> "실행기 적용 보류 · "+(held.rejection ?: held.block)
+                else -> "업데이트 확인·다운로드·검증 실패 (상세는 실행기 로그)"
+            }
+            coordinator.update(UpdateComponents.RUNNER_CONTROL,version(),state.latest,stage,waitReason=reason,error=error)
             reportUpdateDetail()
         }
     } else null
@@ -254,6 +271,9 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             try {send(RunnerMessage("sable-register",id,streamId=stream,token=token)) && result.get(1200,TimeUnit.MILLISECONDS)}catch(_:Exception){false}finally{sableRegistrations.remove(token)}
         }) }
     private val streamInstances=ConcurrentHashMap<Int,String>()
+    /** Player data is queued per connection. A game that stopped reading must not block the listener that also delivers its forced stop. */
+    private val gameWriters=ConcurrentHashMap<Int,RelaySocketWriter>()
+    private val gameWriteBudget=RelayByteBudget()
     private fun udpHeaders():Map<String,String> {
         val timestamp=System.currentTimeMillis();val nonce=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(24).also {SecureRandom().nextBytes(it)})
         val bytes="sm-runner-udp-v1\n${identity.id}\n$timestamp\n$nonce\n".toByteArray()
@@ -306,6 +326,9 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     /** Decides once per control-layer start whether games run through the resident host, then re-attaches survivors. */
     private fun initHost() {
         if(!hostInit.compareAndSet(false,true))return
+        // Listed before a game can be attached or stopped, so this process is not writing any of them.
+        val unfinished=runCatching {home.resolve("instances").listDirectoryEntries().flatMap {snapshots(it.name).unfinished()}}.getOrDefault(emptyList())
+        if(unfinished.isNotEmpty())workers.submit {unfinished.forEach {it.deleteTree()};System.err.println("${Instant.now()} 중단된 종료 복사본 ${unfinished.size}개를 정리했습니다")}
         val jar=currentJarPath()
         if(jar==null){hostModeState=HostModeState("LEGACY","설치된 JAR가 아닌 개발·테스트 실행");return}
         val windows=identity.platform=="WINDOWS"
@@ -358,7 +381,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             .buildAsync(uri,this).join()}catch(e:Exception){directRelay.controlEvent("manager_connect_failed",mapOf("errorType" to relayError(e)));throw e}
         connection.set(socket)
         if(socket.isOutputClosed) closed.countDown()
-        while(closed.count>0 && socket.isOutputClosed.not()) {
+        if(connectionWatch.compareAndSet(false,true))Thread({while(true){Thread.sleep(5000);runCatching {dropSilentConnection()}}},"manager-connection-watch").apply {isDaemon=true;start()}
+        try { while(closed.count>0 && socket.isOutputClosed.not()) {
             val now=System.currentTimeMillis()
             val updateClient=updater
             if(updateClient!=null && now-lastUpdateCheck>6*60*60*1000L) {
@@ -366,25 +390,28 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 workers.submit { checkRunnerUpdate() }
             }
             if(restartForUpdate()) kotlin.system.exitProcess(75)
-            tryReplaceHost()
-            send(RunnerMessage("heartbeat",version=version()));sable.heartbeat();sendHandoffReports();standingSshConsent.read().let {send(RunnerMessage("standing-ssh-consent",detail=it?.fingerprint,token=it?.consentId))}
+            if(updateClient!=null && lastRecovery!=updateClient.status().recovery)reportUpdate()
+            step("상주 서비스 교체 확인") {tryReplaceHost()}
+            if(unansweredSince==null)unansweredSince=System.nanoTime()
+            send(RunnerMessage("heartbeat",version=version()));sable.heartbeat();step("인계 보고") {sendHandoffReports()};standingSshConsent.read().let {send(RunnerMessage("standing-ssh-consent",detail=it?.fingerprint,token=it?.consentId))}
             if(now-lastRuntimeReport>=30_000)workers.submit {reportRuntime()}
             val resident=hosted
-            if(resident==null)directRelay.tick()
+            step("중계 확인") { if(resident==null)directRelay.tick()
             else if(System.nanoTime()-lastHostedRelayReport>=java.util.concurrent.TimeUnit.SECONDS.toNanos(10)) {
                 // Restore callback + request a fresh consent/status after any resident-host reconnect.
                 if(resident.relaySession())lastHostedRelayReport=System.nanoTime()
-            }
+            } }
             home.resolve("instances").takeIf {it.exists()}?.listDirectoryEntries()?.filter {it.resolve("local-edits.pending").exists()}?.forEach {dir->
                 val id=dir.name
                 if(configs[id]==null)runCatching {configs[id]=mapper.readValue<Instance>(dir.resolve("instance.json").readText())}
                 publishEdits(id)
             }
-            reportUpdate()
+            step("업데이트 상태 보고") {reportUpdate()}
             reportFolders()
+            if(sessionToken!=null)recoverHostedExits()
             home.resolve("instances").takeIf {it.exists()}?.listDirectoryEntries()?.forEach {dir->dir.resolve("install-result.json").takeIf {it.exists()}?.let {file->runCatching {send(mapper.readValue<RunnerMessage>(file.readText()))}}}
-            processes.forEach { (id,process) -> report(id,process) }
-            if(sessionToken!=null) home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { dirs -> dirs.filter { it.isDirectory() && ((it.resolve("dirty").exists() || it.resolve("local-stop.ack-pending.json").exists()) && processes[it.fileName.toString()]?.isAlive!=true || snapshots(it.fileName.toString()).list().isNotEmpty()) }.forEach { dir ->
+            processes.forEach { (id,process) -> runCatching {report(id,process)} }
+            if(sessionToken!=null) home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { dirs -> dirs.filter(::awaitsHandoff).forEach { dir ->
                 val id=dir.fileName.toString()
                 configs[id] ?: runCatching { mapper.readValue<Instance>(dir.resolve("instance.json").readText()) }.getOrNull()?.let { configs[id]=it }
                 if(configs[id]!=null) {
@@ -396,20 +423,61 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 runCatching {val config=dir.resolve("instance.json").readText();val request=dir.resolve("folder-import.pending").readText();workers.submit {importFolder(dir.fileName.toString(),config,request)}}
             }}}
             closed.await(10,TimeUnit.SECONDS)
+        } } finally {
+            // Also after a failed step above: a half-closed session would keep its players connected to nothing.
+            sessionToken=null;connection.set(null);runCatching {socket.abort()}
+            runCatching {sable.disconnect()};streamInstances.clear();sableRegistrations.values.forEach {it.complete(false)};sableRegistrations.clear()
+            runCatching {tcpRelay?.close()};tcpRelay=null
+            runCatching {supportSsh.stopStanding()}
+            workspaces.values.forEach {runCatching {it.dropUploads()}}
+            gameWriters.values.forEach {it.close("MANAGER_DISCONNECTED")};gameWriters.clear()
+            gameStreams.values.forEach { runCatching { it.close() } };gameStreams.clear()
         }
-        sable.disconnect();streamInstances.clear();sableRegistrations.values.forEach {it.complete(false)};sableRegistrations.clear()
-        tcpRelay?.close();tcpRelay=null
-        sessionToken=null;connection.set(null);supportSsh.stopStanding()
-        gameStreams.values.forEach { runCatching { it.close() } };gameStreams.clear()
     }
-    private fun reportUpdate(){send(RunnerMessage("update-status",detail=mapper.writeValueAsString(updater?.status() ?: RunnerUpdateStatus("UNSUPPORTED"))))}
+    private val stepFailures=ConcurrentHashMap<String,String>()
+    /** One server's damaged file or a full disk may cost its own step, but never the connection that all servers of this computer share. */
+    private fun step(name:String,action:()->Unit) {
+        val failure=try {action();null} catch(e:Exception) {"${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}"}
+        if(failure==null)stepFailures.remove(name)
+        else if(stepFailures.put(name,failure)!=failure)System.err.println("${Instant.now()} 실행기 정기 작업 실패 ($name): $failure")
+    }
+    /** Also true when the stopped copies of a server cannot be read: its upload then reports the problem for that server alone. */
+    private fun copiesWaiting(id:String)=runCatching {snapshots(id).list().isNotEmpty()}.getOrDefault(true)
+    private fun awaitsHandoff(dir:Path):Boolean {
+        val id=dir.fileName.toString()
+        return dir.isDirectory() && ((dir.resolve("dirty").exists() || dir.resolve("local-stop.ack-pending.json").exists()) && processes[id]?.isAlive!=true || copiesWaiting(id))
+    }
+    private val connectionWatch=java.util.concurrent.atomic.AtomicBoolean()
+    /** When the first heartbeat went out that nothing has come back for since. */
+    @Volatile private var unansweredSince:Long?=null
+    /** Managers from before the heartbeat reply stay silent, so silence only means something after the first reply on a connection. */
+    @Volatile private var heartbeatAnswered=false
+    /**
+     * A connection can end without either side being told, for example after sleep or a network change. Every sender then waits on it,
+     * including the console reader of each server, until the operating system gives up many minutes later.
+     */
+    internal fun dropSilentConnection(limitMillis:Long=45_000):Boolean {
+        val socket=connection.get() ?: return false;val since=unansweredSince ?: return false
+        if(!heartbeatAnswered || System.nanoTime()-since<TimeUnit.MILLISECONDS.toNanos(limitMillis))return false
+        System.err.println("${Instant.now()} 관리 서버의 응답이 없어 연결을 다시 맺습니다")
+        runCatching {directRelay.controlEvent("manager_connection_silent",emptyMap())}
+        socket.abort() // Releases every waiting sender, but does not call the listener.
+        if(connection.get()===socket){cancelLlmTasks();closed.countDown()}
+        return true
+    }
+    private var lastRecovery:RunnerRecovery?=null
+    private fun reportUpdate(){
+        val status=updater?.status() ?: RunnerUpdateStatus("UNSUPPORTED")
+        lastRecovery=status.recovery
+        send(RunnerMessage("update-status",detail=mapper.writeValueAsString(status)))
+    }
     fun requestUpdate(pause:Boolean,version:String?=null,allowPrerelease:Boolean=false,allowRollback:Boolean=false) {
         if(pause)pauseAfterDownload=true
         workers.submit {checkRunnerUpdate(version,allowPrerelease,allowRollback)}
     }
-    private fun checkRunnerUpdate(targetVersion:String?=null,allowPrerelease:Boolean=false,allowRollback:Boolean=false) {
+    private fun checkRunnerUpdate(targetVersion:String?=null,allowPrerelease:Boolean=false,allowRollback:Boolean=false,retry:Boolean=false) {
         val service=updater ?: run {reportUpdate();return}
-        runCatching {if(targetVersion==null)service.check() else service.install(targetVersion,allowPrerelease,allowRollback)}.onFailure {
+        runCatching {if(targetVersion==null)service.check() else if(retry)service.retryVerified(targetVersion,allowPrerelease,allowRollback) else service.install(targetVersion,allowPrerelease,allowRollback)}.onFailure {
             System.err.println("실행기 업데이트 확인 실패: ${it.javaClass.simpleName}")
             coordinator.update(UpdateComponents.RUNNER_CONTROL,version(),service.status().latest,"FAILED",error=UpdateRedaction.text(it.message ?: "업데이트 검증 실패"));reportUpdateDetail()
         }
@@ -428,8 +496,16 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     /** Called once the new layer has a manager session; the host attach already happened in initHost(). */
     private fun confirmActivation() {
         val failed=home.resolve("failed-update-version.txt").takeIf {it.exists()}?.readText()?.trim()
-        coordinator.reconcileStart(UpdateComponents.RUNNER_CONTROL,version(),failed)
-        when(val outcome=activation.check(version())) {
+        val recovery=updater?.status()?.recovery
+        val target=coordinator.current(UpdateComponents.RUNNER_CONTROL)?.target
+        if(target!=null && target!=version() && recovery?.blockedVersion==target){
+            coordinator.update(UpdateComponents.RUNNER_CONTROL,version(),target,"FAILED",error="실행기 적용 보류 · "+(recovery.rejection ?: recovery.block))
+        }else coordinator.reconcileStart(UpdateComponents.RUNNER_CONTROL,version(),failed)
+        // A manager session after sleep proves connectivity now. A wall-clock
+        // deadline alone cannot invalidate this running, attached controller.
+        if(activation.confirm(version())) {
+            coordinator.update(UpdateComponents.RUNNER_CONTROL,version(),null,"DONE",message="관리 서버와 상주 서비스 연결 확인")
+        } else if(System.getenv("RUNNER_RECOVERY_PROTOCOL")!="1") when(val outcome=activation.check(version())) {
             is ActivationGuard.Outcome.Waiting -> {activation.confirm(version());coordinator.update(UpdateComponents.RUNNER_CONTROL,version(),null,"DONE",message="새 제어 계층이 관리 서버와 상주 서비스에 연결됐습니다")}
             is ActivationGuard.Outcome.RolledBack -> coordinator.update(UpdateComponents.RUNNER_CONTROL,outcome.restored,outcome.failed,"FAILED",error=outcome.reason)
             is ActivationGuard.Outcome.NotApplied -> coordinator.update(UpdateComponents.RUNNER_CONTROL,outcome.running,outcome.target,"WAITING",waitReason=if(supervisorAlive())"APPLY_WHEN_SAFE" else "SUPERVISOR_MISSING",
@@ -440,6 +516,16 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             val host=h.hostVersion()
             if(host!=null)coordinator.update(UpdateComponents.GAME_HOST,host,if(host!=version())version() else null,if(host!=version())"WAITING" else "DONE",waitReason=if(host!=version())"HOST_REPLACED_WHEN_IDLE" else null)
         }
+        tidyUpdates()
+    }
+    private val updatesTidied=java.util.concurrent.atomic.AtomicBoolean()
+    /** Once per start, and only by a version that has proven itself by reaching the manager. */
+    private fun tidyUpdates() {
+        val service=updater ?: return
+        if(updatesTidied.compareAndSet(false,true))workers.submit {step("예전 업데이트 정리") {
+            val removed=service.tidy(setOfNotNull(hosted?.hostVersion(),GameHostClient.readEndpoint(home)?.version))
+            if(removed.isNotEmpty())System.err.println("${Instant.now()} 예전 업데이트 파일을 정리했습니다: ${removed.joinToString(", ")}")
+        }}
     }
     // ---- Resident host replacement (GAME_HOST) --------------------------------------------------------------------
     // The control layer can be updated while games run, but the host itself is only swapped when it owns nothing:
@@ -480,7 +566,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     fun tryReplaceHost() {
         val h=hosted ?: return
         val running=h.hostVersion() ?: h.connection()?.hostVersion ?: return
-        if(running==version()) {
+        if(running==version() && !h.outdated(version())) {
             if(coordinator.reconcileHost(running,version())){hostReplaceFailures=0;lastHostWait="";reportUpdateDetail()}
             return
         }
@@ -578,7 +664,13 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         if(reason==null)workers.submit {Thread.sleep(700);restartProcess()}
         return reason
     }
-    fun restartForUpdate():Boolean=synchronized(lifecycle) {
+    /** Records that cannot be written, for example on a full disk, postpone the update; they must not end the connection or this process. */
+    fun restartForUpdate():Boolean {
+        val paused=updatePauseRequested;var ready=false
+        step("업데이트 적용") {try {ready=prepareUpdateRestart()} catch(e:Exception) {updatePauseRequested=paused;throw e}}
+        return ready
+    }
+    private fun prepareUpdateRestart():Boolean=synchronized(lifecycle) {
         val service=updater ?: return false
         if(service.busy() || !service.pending())return false
         val target=pendingProps()?.getProperty("version") ?: service.status().latest
@@ -611,16 +703,23 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         if(!updatePauseRequested)home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { paths -> paths.filter { it.resolve("dirty").exists() || it.resolve("local-stop.ack-pending.json").exists() || it.resolve("stopped-snapshots").takeIf {p->p.exists()}?.listDirectoryEntries()?.any {p->StoppedSnapshots.valid(p.name)}==true }.forEach { dir -> uploadStopped(dir.fileName.toString()) } } }
         supportSsh.close();tcpRelay?.close();directRelay.close();sable.close();editPublisher.close();workers.shutdown()
     }
-    override fun onOpen(webSocket:WebSocket) { directRelay.controlEvent("manager_socket_opened",emptyMap());connection.set(webSocket);webSocket.request(1) }
+    override fun onOpen(webSocket:WebSocket) { directRelay.controlEvent("manager_socket_opened",emptyMap());heartbeatAnswered=false;unansweredSince=null;connection.set(webSocket)
+        // A message that the previous connection cut off would be joined with the first one of this connection, and that one sets up the session.
+        synchronized(textBuffer) {textBuffer.setLength(0)};synchronized(binaryBuffer) {binaryBuffer.reset()}
+        webSocket.request(1)
+    }
     override fun onText(webSocket:WebSocket,data:CharSequence,last:Boolean):CompletionStage<*> {
+        if(connection.get()===webSocket)unansweredSince=null
         synchronized(textBuffer) {
+            if(connection.get()!==webSocket){webSocket.request(1);return CompletableFuture.completedFuture(null)}
             if(textBuffer.length+data.length>4*PiWire.MAX_REQUEST_BYTES){textBuffer.setLength(0);webSocket.abort();return CompletableFuture.completedFuture(null)}
             textBuffer.append(data)
             if(last) {
                 val raw=textBuffer.toString();textBuffer.setLength(0)
-                if(connection.get()!==webSocket){webSocket.request(1);return CompletableFuture.completedFuture(null)}
                 runCatching { mapper.readValue<RunnerMessage>(raw) }.getOrNull()?.let { message ->
-                    when(message.type) {
+                    // An exception leaving this listener ends the connection that all servers of this computer share.
+                    try { when(message.type) {
+                        "heartbeat-ack" -> heartbeatAnswered=true
                         "handoff-report-ack" -> if(message.instanceId!=null && message.token!=null && runCatching {UUID.fromString(message.instanceId).toString()==message.instanceId}.getOrDefault(false))runCatching {RunnerHandoffReports.acknowledge(instanceRoot(message.instanceId),message.token)}
                         "sable-config" -> {sable.enabled=message.state=="ON"}
                         "runtime-refresh" -> workers.submit {reportRuntime(rescan=true)}
@@ -640,6 +739,9 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                             if(message.type=="drp-agent-config")directSable=runCatching {mapper.readTree(message.detail).path("sableUdpEnabled").asBoolean(false)}.getOrDefault(false)
                             hosted?.relayForward(mapper.writeValueAsString(message)) ?: directRelay.onMessage(message)
                         }
+                        "retry-verified-update" -> if(message.detail=="WHEN_IDLE" && message.command!=null && message.state in setOf(null,"BETA_OK","STABLE_ROLLBACK")) {
+                            workers.submit {checkRunnerUpdate(message.command,message.state=="BETA_OK",message.state=="STABLE_ROLLBACK",true)}
+                        }
                         "update-request" -> if(message.detail in setOf("WHEN_IDLE","PAUSE_TRANSFER")) {
                             requestUpdate(message.detail=="PAUSE_TRANSFER",message.command,message.state=="BETA_OK",message.state=="STABLE_ROLLBACK")
                         }
@@ -647,7 +749,10 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                         "llm-request" -> submitLlm(message)
                         "llm-cancel" -> message.token?.let {llmTasks.remove(it)?.cancel(true)}
                         "run-token" -> if(message.instanceId!=null && message.pid!=null && message.token!=null)adoptRunToken(message.instanceId,message.pid,message.token)
-                        "workspace" -> if(message.instanceId!=null && message.token!=null && message.detail!=null)workers.submit {workspace(message.instanceId,message.token,message.detail)}
+                        "workspace" -> if(message.instanceId!=null && message.token!=null && message.detail!=null) {
+                            val received=System.nanoTime()
+                            workers.submit {workspace(message.instanceId,message.token,message.detail) {connection.get()===webSocket && System.nanoTime()-received<TimeUnit.SECONDS.toNanos(RunnerWorkspace.ANSWER_SECONDS-5)}}
+                        }
                         "support-ssh-start" -> if(message.detail!=null){val expected=sessionToken;workers.submit {if(expected!=null && sessionToken==expected)runCatching {supportSsh.start(mapper.readValue<SupportSshCommand>(message.detail),identity.id){sessionToken}}.onFailure {System.err.println("SSH 진단 연결 실패: "+it.javaClass.simpleName)}}}
                         "support-ssh-stop" -> message.token?.let {supportSsh.stop(it)}
                         "support-ssh-renew" -> message.token?.let {supportSsh.renewStanding(it,message.detail?.toLongOrNull() ?: 0)}
@@ -662,7 +767,11 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                         "restart" -> message.instanceId?.let { stop(it) }
                         "command" -> if(message.instanceId!=null && message.command!=null) command(message.instanceId,message.command)
                         "open" -> if(message.instanceId!=null && message.streamId!=null) openGame(message.instanceId,message.streamId)
-                        "close" -> message.streamId?.let { sable.closeStream(it);streamInstances.remove(it);gameStreams.remove(it)?.close() }
+                        "close" -> message.streamId?.let { sable.closeStream(it);streamInstances.remove(it);gameStreams.remove(it);gameWriters.remove(it)?.finish("PLAYER_CLOSED") }
+                    } } catch(e:Exception) {
+                        System.err.println("${Instant.now()} 관리 서버 요청을 처리하지 못했습니다 (${message.type}): ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
+                        // Half a session setup would look connected but offer nothing; a new connection starts over.
+                        if(message.type=="session"){webSocket.abort();closed.countDown()}
                     }
                 }
             }
@@ -670,7 +779,9 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         webSocket.request(1);return CompletableFuture.completedFuture(null)
     }
     override fun onBinary(webSocket:WebSocket,data:ByteBuffer,last:Boolean):CompletionStage<*> {
+        if(connection.get()===webSocket)unansweredSince=null
         synchronized(binaryBuffer) {
+            if(connection.get()!==webSocket){webSocket.request(1);return CompletableFuture.completedFuture(null)}
             val bytes=ByteArray(data.remaining());data.get(bytes)
             if(binaryBuffer.size()+bytes.size>65540) { binaryBuffer.reset();webSocket.request(1);return CompletableFuture.completedFuture(null) }
             binaryBuffer.write(bytes)
@@ -679,14 +790,10 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 if(frame.remaining()>=4) {
                     val id=frame.int
                     if(id<0) {
-                        if(connection.get()===webSocket)tcpRelay?.receive(id,ByteArray(frame.remaining()).also(frame::get))
+                        tcpRelay?.receive(id,ByteArray(frame.remaining()).also(frame::get))
                         webSocket.request(1);return CompletableFuture.completedFuture(null)
                     }
-                    val stream=gameStreams[id]
-                    if(stream!=null) {
-                        val chunk=ByteArray(frame.remaining());frame.get(chunk)
-                        runCatching { stream.getOutputStream().write(chunk);stream.getOutputStream().flush() }.onFailure { gameStreams.entries.removeIf { it.value===stream };runCatching { stream.close() } }
-                    }
+                    gameWriters[id]?.offer(ByteArray(frame.remaining()).also(frame::get))
                 }
             }
         }
@@ -709,16 +816,20 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         val port=configs[instanceId]?.port ?: return
         if(processes[instanceId]?.isAlive!=true || instanceId !in ready || instanceId in stopping || gameStreams.size>=100)return
         workers.submit {
-            val socket=Socket()
+            val socket=Socket();var writer:RelaySocketWriter?=null
             try {
+                // Like the other relay hops: small packets such as keepalives must not wait for a full segment.
+                socket.tcpNoDelay=true
                 socket.connect(InetSocketAddress("127.0.0.1",port),3000)
                 socket.soTimeout=60000
-                gameStreams[streamId]=socket;streamInstances[streamId]=instanceId
+                writer=RelaySocketWriter(socket,gameWriteBudget,RelayEvents.NONE,emptyMap(),{gameStreams.remove(streamId,socket)})
+                gameWriters[streamId]=writer;gameStreams[streamId]=socket;streamInstances[streamId]=instanceId
                 if(!send(RunnerMessage("opened",instanceId=instanceId,streamId=streamId)))return@submit
                 val input=socket.getInputStream();val buffer=ByteArray(64*1024)
                 while(true) { val count=input.read(buffer);if(count<0)break;if(!sendBinary(streamId,buffer,count))break }
             } catch (_:Exception) {}
             finally {
+                writer?.let {gameWriters.remove(streamId,it);it.close("GAME_CLOSED")}
                 gameStreams.remove(streamId,socket);streamInstances.remove(streamId);sable.closeStream(streamId)
                 runCatching { socket.close() }
                 send(RunnerMessage("closed",instanceId=instanceId,streamId=streamId))
@@ -749,9 +860,9 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             "$message: HTTP ${response.statusCode()}"+(if(detail.isNotBlank())" · $detail" else "")
         }
     }
-    private fun http(method:String,path:String,body:HttpRequest.BodyPublisher=HttpRequest.BodyPublishers.noBody(),contentType:String?=null):HttpResponse<ByteArray> {
+    private fun http(method:String,path:String,body:HttpRequest.BodyPublisher=HttpRequest.BodyPublishers.noBody(),contentType:String?=null,timeout:Duration=Duration.ofMinutes(10)):HttpResponse<ByteArray> {
         val token=sessionToken ?: throw RetryTransfer("실행기 연결이 끊겼습니다. 연결 복구 후 이어받습니다")
-        val builder=HttpRequest.newBuilder(URI(identity.managerUrl+path)).timeout(Duration.ofMinutes(10))
+        val builder=HttpRequest.newBuilder(URI(identity.managerUrl+path)).timeout(timeout)
             .header("X-SM-Runner-Id",identity.id).header("X-SM-Session",token)
         if(contentType!=null) builder.header("Content-Type",contentType)
         return try {client.send(builder.method(method,body).build(),HttpResponse.BodyHandlers.ofByteArray())}catch(e:java.io.IOException){throw RetryTransfer("중앙 서버 연결이 끊겼습니다. 연결 복구 후 이어받습니다") }
@@ -821,12 +932,15 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         } catch(e:Exception) {RunnerMessage("llm-result",state="ERROR",token=requestId,detail=(if(e is IllegalStateException||e is IllegalArgumentException)e.message else null)?.take(500) ?: "실행기의 Ollama 요청을 완료하지 못했습니다")}
         send(response)
     }
-    private fun workspace(id:String,requestId:String,raw:String) {
+    /** [wanted] is false when the manager stops waiting for the answer. It reports a failure then, so nothing may be changed afterwards. */
+    private fun workspace(id:String,requestId:String,raw:String,wanted:()->Boolean) {
+        var late=false
         val response=try {
             val request=mapper.readValue<WorkspaceRequest>(raw);val instance=request.config
             require(instance.id==id && instance.runnerId==identity.id && instance.diagnosticSession==null)
             val readOnly=request.op in setOf("LIST","STAT","READ","LOG_LIST","LOG_PAGE","LOG_WINDOW","LOG_SEARCH_START","LOG_SEARCH_VIEW","LOG_SEARCH_CANCEL","RUNTIME_STATUS","LOG_STAT","LOG_READ","MOD_SCAN")
             fun execute():RunnerMessage {
+                if(request.op!="WRITE_ABORT" && !wanted()){late=true;error("관리웹이 더 기다리지 않는 요청입니다")}
                 updateCheckpoint()
                 check(!instanceRoot(id).resolve("folder-import.pending").exists()) {"최초 폴더 가져오기를 완료하세요"}
                 // Never replace an active game's config with a stale read request.
@@ -846,7 +960,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 } finally {preparing.remove(id)}
             }
         }catch(e:Exception){RunnerMessage("workspace-result",id,"ERROR",token=requestId,detail=e.message?.take(500) ?: "파일 작업 실패")}
-        send(response)
+        if(!late)send(response)
     }
     private fun installServer(id:String,ticket:String,raw:String) {
         var reserved=false
@@ -894,6 +1008,10 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             check(workspaces[id]?.busy()!=true){"서버 파일·버전 변경이 진행 중입니다"}
             check(active==null) { "다른 서버 세션이 이미 실행 중입니다" }
             check(!dirty(id).exists()) { "종료 복사본을 준비 중입니다. 잠시 후 다시 시작하세요" }
+            // Preserve the prior exit and config before a rejected launch can overwrite evidence.
+            hosted?.verifiedHostStatus()?.firstOrNull {it.id==id && !it.alive && !it.exitAcked}?.let {
+                error("EXIT_UNACKED: 이전 상주 프로세스의 종료 승인 기록이 남아 있습니다. 현재 파일·실행 식별자를 확인한 뒤 재시도하세요 (PID ${it.pid})")
+            }
             val priorConfirmation=instanceRoot(id).resolve("local-stop.ack-pending.json")
             if(priorConfirmation.exists(LinkOption.NOFOLLOW_LINKS)) {
                 require(priorConfirmation.isRegularFile(LinkOption.NOFOLLOW_LINKS) && priorConfirmation.fileSize()<=65536)
@@ -905,7 +1023,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             check(!instanceRoot(id).resolve("folder-import.pending").exists() && (id !in uploading || snapshots(id).list().isNotEmpty())) { "최초 폴더 가져오기를 완료하세요" }
             configs[id]=instance
             val root=instanceRoot(id).also { it.createDirectories() }
-            root.resolve("instance.json").writeText(mapper.writeValueAsString(instance))
+            atomicText(root.resolve("instance.json"),mapper.writeValueAsString(instance))
             var lastScan=0L
             fun scanning(count:Int,bytes:Long) {
                 val now=System.nanoTime();if(count>0 && now-lastScan<1_000_000_000)return;lastScan=now
@@ -927,11 +1045,11 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     }
     private fun reportFolders() {
         val root=home.resolve("instances");if(!root.exists())return
-        Files.list(root).use {dirs->dirs.filter {it.resolve("server-folder.properties").isRegularFile()}.forEach {dir->
+        step("서버 폴더 보고") {Files.list(root).use {dirs->dirs.filter {it.resolve("server-folder.properties").isRegularFile()}.forEach {dir->
             val id=dir.fileName.toString()
             runCatching {send(RunnerMessage("folder-source",id,if(folders.initial(id))"PENDING" else "SYNCED",version(),folders.directory(id).toString()))}
                 .onFailure {send(RunnerMessage("folder-source",id,"INVALID",version(),"등록한 폴더 경로를 확인하세요"))}
-        }}
+        }}}
     }
     private fun importFolder(id:String,rawConfig:String,request:String) {
         if(!reserveUpload(id))return
@@ -955,7 +1073,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 }
             }
             check((folders.custom(id) && folders.initial(id)) || !instance.syncEnabled() || instanceRoot(id).resolve("install-sync.pending").takeIf {it.exists()}?.readText()==request) { "가져올 기존 폴더가 등록되어 있지 않거나 이미 가져왔습니다" }
-            root.resolve("instance.json").writeText(rawConfig);pending.writeText(request);configs[id]=instance
+            atomicText(root.resolve("instance.json"),rawConfig);atomicText(pending,request);configs[id]=instance
             folders.checkWorldStopped(id);folders.prepareRuntime(id,instance)
             uploadFiles(id,request)
             pending.deleteIfExists();instanceRoot(id).resolve("install-sync.pending").deleteIfExists();reportFolders()
@@ -1050,11 +1168,10 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         val reservedUdp=queryPorts.filterKeys {it!=id}.values.toSet()+configs.values.filter {it.id!=id}.map {it.port}+
             (hosted?.reservedUdpPorts() ?: directRelay.reservedUdpPorts())
         queryPorts[id]=QueryEndpoint.configure(values,instance.port,reservedUdp)
-        properties.outputStream().use { values.store(it,"Server Manager Runner") }
+        replaceFile(properties) { values.store(it,"Server Manager Runner") }
         ready.remove(id)
         activity[id]=AtomicLong()
         val crashesBefore=CrashReports.snapshot(serverDir(id))
-        instanceRoot(id).resolve("exit.json").deleteIfExists()
         if(hosted==null)directRelay.prepareVoicechat(id,serverDir(id))
         val builder=ProcessBuilder(args).directory(serverDir(id).toFile()).redirectErrorStream(true)
         val udpStatus=runCatching {
@@ -1066,8 +1183,11 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         send(RunnerMessage("sable-status",id,detail=udpStatus))
         val process=hosted?.launch(id,args,serverDir(id),builder.environment().toMap(),instance.port) ?: builder.start()
         onSpawned()
+        // A rejected launch must never erase the preceding exit report.
+        runCatching {instanceRoot(id).resolve("exit.json").deleteIfExists()}
         processes[id]=process
-        markDirty(id,process)
+        // The game already runs, so a full disk must not leave it unwatched; watch() writes the marker again when the game ends.
+        runCatching {markDirty(id,process)}.onFailure {send(RunnerMessage("log",id,"error",version(),"[Server Manager] 실행 표시를 저장하지 못했습니다. 실행기의 저장 공간과 폴더 권한을 확인하세요"))}
         send(RunnerMessage("state",id,"STARTING",version(),"원격 Minecraft 서버 시작",pid=process.pid()))
         watch(id,instance,process,crashesBefore,fresh=true)
     }
@@ -1076,37 +1196,53 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     private fun watch(id:String,instance:Instance,process:Process,crashesBefore:Map<String,String>,fresh:Boolean) {
         workers.submit {
             val log=diagnosticRoot(id)?.resolve("server/logs/server-manager-console.log") ?: instanceRoot(id).resolve("console.log")
-            log.parent.createDirectories()
-            val live=LiveConsole.open(log.parent,LiveConsole.identity(process),fresh)
-            log.toFile().appendText("\n--- ${Instant.now()}"+(if(fresh)"" else " · 상주 서비스에서 다시 연결")+" ---\n")
             val hostedProcess=process as? HostedProcess;val position=instanceRoot(id).resolve("console.seq");var lastSaved=0L
-            FileOutputStream(live.toFile(),true).bufferedWriter().use { liveWriter ->
-            FileOutputStream(log.toFile(),true).bufferedWriter().use { writer ->
-            process.inputStream.bufferedReader().useLines { lines -> lines.forEach { line ->
+            ConsoleFiles(log,"--- ${Instant.now()}"+(if(fresh)"" else " · 상주 서비스에서 다시 연결")+" ---",
+                onFailure={send(RunnerMessage("log",id,"error",version(),"[Server Manager] 콘솔 로그를 기록하지 못했습니다. 실행기의 저장 공간과 폴더 권한을 확인하세요"))}) {LiveConsole.open(log.parent,LiveConsole.identity(process),fresh)}.use { files ->
+            try { process.inputStream.bufferedReader().useLines { lines -> lines.forEach { line ->
                 if(LogNoise.dropped(line))return@forEach
                 val kind=if(line.contains("ERROR") || line.contains("Exception")) "error" else if(line.contains("WARN")) "warn" else "output"
                 if(line.contains("logged in with entity id")||line.contains("joined the game"))activity[id]?.incrementAndGet()
                 if(processes[id]===process)stopMonitors[id]?.log(line)
-                writer.appendLine(line);writer.flush();liveWriter.appendLine(line);liveWriter.flush()
+                files.line(line)
                 hostedProcess?.let {it.markWritten();val now=System.currentTimeMillis();if(now-lastSaved>1000){lastSaved=now;it.savePosition(position)}}
                 send(RunnerMessage("log",id,kind,version(),line.take(4096)))
                 if(line.contains("Done (") && line.contains("For help") && processes[id]===process) {
                     ready.add(id);if(id !in stopping)send(RunnerMessage("state",id,"RUNNING",version(),pid=process.pid()))
                 }
-            } } } }
-            val code=process.waitFor();sable.stopped(id);directRelay.stopped(id);queryPorts.remove(id)
-            synchronized(operationLocks.computeIfAbsent(id){Any()}) {
+            } } } catch(_:java.io.IOException) {} // A killed process may close its output while it is being read.
+            }
+            val code=process.waitFor();runCatching {sable.stopped(id)};runCatching {directRelay.stopped(id)};queryPorts.remove(id)
+            val report=RunnerExitReport(code,runCatching {CrashReports.changed(serverDir(id),crashesBefore)}.getOrNull(),if(id in stopTimeouts)"STOP_TIMEOUT" else if(id in idleStops)"IDLE" else null)
+            // The file handoff and the next start depend on these records, so a full disk delays this step instead of skipping it.
+            untilStored(id) {
                 // Keep the handoff recoverable before releasing the host record.
                 if(!dirty(id).exists())markDirty(id,process)
-                atomicText(instanceRoot(id).resolve("exit.json"),mapper.writeValueAsString(RunnerExitReport(code,CrashReports.changed(serverDir(id),crashesBefore),if(id in stopTimeouts)"STOP_TIMEOUT" else if(id in idleStops)"IDLE" else null)))
+                atomicText(instanceRoot(id).resolve("exit.json"),mapper.writeValueAsString(report))
                 ready.remove(id)
                 stopMonitors.remove(id)?.close();stopTimeouts.remove(id);idleStops.remove(id)
                 stopping.remove(id)
                 processes.remove(id,process)
-                if(process is HostedProcess)hosted?.released(id,process.pid())
+                if(process is HostedProcess){
+                    val token=configs[id]?.runToken
+                    if(token!=null) {
+                        val proof=HostedExitProof(id,process.pid(),process.startMillis,code,token)
+                        if(proof.valid())persistHostedExitProof(instanceRoot(id).resolve("host-exit-proof.json"),mapper.writeValueAsString(proof))
+                    }
+                    hosted?.released(id,process.pid())
+                }
                 send(RunnerMessage("state",id,"SYNCING",version(),"종료 코드 $code · "+if(instance.syncEnabled())"변경 파일 인계 중" else "동기화 OFF · 실행기 파일 보존"))
             }
             uploadStopped(id)
+        }
+    }
+    /** Repeats [step] until its files could be written, under this server's operation lock but without holding it while waiting. */
+    private fun untilStored(id:String,step:()->Unit) {
+        var reported=false
+        while(true) {
+            val failure=runCatching {synchronized(operationLocks.computeIfAbsent(id){Any()},step)}.exceptionOrNull() ?: return
+            if(!reported){reported=true;send(RunnerMessage("log",id,"error",version(),"[Server Manager] 종료 기록을 저장하지 못해 다시 시도합니다. 실행기의 저장 공간과 폴더 권한을 확인하세요 (${failure.javaClass.simpleName})"))}
+            Thread.sleep(5000)
         }
     }
     private fun sendExitReport(id:String,raw:String):HttpResponse<ByteArray> {
@@ -1121,7 +1257,11 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         return RunnerExitCompatibility.report(report,caps.path("exitReportProtocol").asInt(),caps.path("exitReasonProtocol").asInt())
     }
     private fun announceSnapshot(id:String,ready:SnapshotReady):HttpResponse<ByteArray> {
-        val compatible=ready.copy(exit=ready.exit?.let {compatibleExit(id,it)})
+        val proofPath=instanceRoot(id).resolve("host-exit-proof.json")
+        val proof=if(proofPath.isRegularFile(LinkOption.NOFOLLOW_LINKS) && proofPath.fileSize()<=65536)
+            runCatching {mapper.readValue<HostedExitProof>(proofPath.readText())}.getOrNull()?.takeIf {it.valid() && it.instanceId==id && it.runToken==ready.runToken && it.exitCode==ready.exit?.code} else null
+        val caps=if(proof!=null)http("GET","/api/runners/transfer/$id/capabilities") else null
+        val compatible=ready.copy(exit=ready.exit?.let {compatibleExit(id,it)},hostExit=proof?.takeIf {caps?.statusCode()==200 && mapper.readTree(caps.body()).path("hostExitProofProtocol").asInt()==1})
         return http("POST","/api/runners/transfer/$id/snapshot-ready",HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(compatible)),"application/json")
     }
     private fun snapshots(id:String)=StoppedSnapshots(instanceRoot(id).resolve("stopped-snapshots"))
@@ -1144,6 +1284,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         try {
             synchronized(operationLocks.computeIfAbsent(id){Any()}) {
                 if(dirty(id).exists() && processes[id]==null && !orphanAlive(id)) {
+                    stageHostedExitProof(id)
                     val exit=instanceRoot(id).resolve("exit.json").takeIf {it.exists()}?.let {mapper.readValue<RunnerExitReport>(it.readText())}
                     send(RunnerMessage("file-progress",id,detail=mapper.writeValueAsString(FolderImportProgress("SCANNING",message="종료 복사본 준비 중 · 준비가 끝나면 바로 다시 시작할 수 있습니다"))))
                     // Report a durable exit before a potentially slow/full stopped copy. Old managers remain compatible.
@@ -1187,8 +1328,17 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                         }
                     }
                     snapshots(id).remove(snapshot)
+                    // A recovered exit cannot wait for another heartbeat. Run the same exact
+                    // reconciliation after the last receipt, before releasing this instance.
+                    if(last && instanceRoot(id).resolve("host-exit-proof.json").isRegularFile(LinkOption.NOFOLLOW_LINKS)) {
+                        uploading.remove(id)
+                        reserved=false
+                        recoverHostedExits(id)
+                    }
                 }
+                if(!reserved)break
             }
+            stepFailures.remove("copies:$id")
         } catch(e:Exception) {
             recordHandoffFailure(id,"STOPPED_COPY",e)
             // Runtime state belongs to the current game; background failures must not turn it into SYNC_FAILED.
@@ -1196,8 +1346,10 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 send(RunnerMessage("file-progress",id,detail=mapper.writeValueAsString(FolderImportProgress("FAILED",message="종료 복사본 준비 실패: "+e.message.orEmpty().take(300)))))
                 send(RunnerMessage("state",id,"SYNC_FAILED",version(),"종료 복사본을 준비하지 못했습니다. 원본은 보존했습니다."))
             }
-            send(RunnerMessage("log",id,"warn",version(),"종료 복사본 전송 대기: "+e.message.orEmpty().take(300)))
-            snapshots(id).list().firstOrNull()?.let {s->runCatching {http("POST","/api/runners/transfer/$id/snapshot-progress?generation=${s.ready.generation}",HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(FolderImportProgress("RETRYING",message=e.message.orEmpty().take(300)))),"application/json")}}
+            val reason=e.message.orEmpty().take(300)
+            // Retried every few seconds; repeating the same line would bury the server's own console.
+            if(stepFailures.put("copies:$id",reason)!=reason)send(RunnerMessage("log",id,"warn",version(),"종료 복사본 전송 대기: "+reason))
+            runCatching {snapshots(id).list().firstOrNull()}.getOrNull()?.let {s->runCatching {http("POST","/api/runners/transfer/$id/snapshot-progress?generation=${s.ready.generation}",HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(FolderImportProgress("RETRYING",message=e.message.orEmpty().take(300)))),"application/json")}}
         }finally{if(reserved)uploading.remove(id)}
     }
     private fun finishLocalStop(id:String) {
@@ -1214,6 +1366,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 queue.listDirectoryEntries().isNotEmpty()
             } else false
             val archived=root.listDirectoryEntries("stopped-snapshots-preserved-*").isNotEmpty()
+            // Like before a copy: an exit that happened while this runner was away has no report yet.
+            if(dirty(id).exists())runCatching {stageHostedExitProof(id)}
             if(!hasCopies && !dirty(id).exists() && !confirmation.exists(LinkOption.NOFOLLOW_LINKS))return
             val capability=http("GET","/api/runners/transfer/$id/capabilities")
             if(capability.statusCode()!=404)transferResponse(capability,"동기화 OFF 상태 확인 대기")
@@ -1273,7 +1427,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     }
     private fun uploadStopped(id:String) {
         if(storedConfig(id)?.fileSyncEnabled==false){finishLocalStop(id);return}
-        if(snapshots(id).list().isNotEmpty() || runCatching {backgroundEnabled(id)}.getOrDefault(false)){uploadSnapshots(id);return}
+        if(copiesWaiting(id) || runCatching {backgroundEnabled(id)}.getOrDefault(false)){uploadSnapshots(id);return}
 
         if(!dirty(id).exists() || processes[id]!=null || orphanAlive(id) || sessionToken==null || !reserveUpload(id))return
         synchronized(operationLocks.computeIfAbsent(id){Any()}) { try {
@@ -1434,15 +1588,89 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         send(RunnerMessage("state",id,if(id in stopping)"STOPPING" else if(id in ready)"RUNNING" else "STARTING",version(),pid=process.pid(),cpuPercent=sample.cpuPercent,rssMb=sample.rssMb,
             uptimeSeconds=sample.uptimeSeconds,playerCount=players?.count,players=players?.names))
     }
+    /**
+     * Completes the records of an exit nobody here saw and releases it in the host; true once the host has let go of it.
+     * Reconstructed only from the exact durable dirty identity and the already configured run.
+     */
+    private fun stageHostedExitProof(id:String):Boolean {
+        val service=hosted ?: return false
+        val row=service.verifiedHostStatus().firstOrNull {it.id==id && !it.alive && !it.exitAcked} ?: return false
+        val marker=dirty(id)
+        if(row.exitCode==null || !marker.isRegularFile(LinkOption.NOFOLLOW_LINKS) || marker.fileSize()>128 || marker.readText()!="${row.pid}|${row.startMillis}")return false
+        val token=storedConfig(id)?.runToken ?: return false
+        val proof=HostedExitProof(id,row.pid,row.startMillis,row.exitCode,token);if(!proof.valid())return false
+        val exit=instanceRoot(id).resolve("exit.json")
+        if(exit.exists(LinkOption.NOFOLLOW_LINKS)){
+            check(exit.isRegularFile(LinkOption.NOFOLLOW_LINKS) && exit.fileSize()<=65536)
+            check(mapper.readValue<RunnerExitReport>(exit.readText()).code==row.exitCode) {"상주 종료 코드가 기존 보고와 다릅니다"}
+        }else persistHostedExitProof(exit,mapper.writeValueAsString(RunnerExitReport(row.exitCode,runToken=token)))
+        persistHostedExitProof(instanceRoot(id).resolve("host-exit-proof.json"),mapper.writeValueAsString(proof))
+        // These are the records of an exit that was seen (see watch), and there the host lets go at this point as well. Waiting for the
+        // manager's copy instead would refuse every start during the whole transfer, and without file sync for ever.
+        service.released(id,row.pid)
+        val released=service.verifiedHostStatus().none {it.id==id && it.pid==row.pid && it.startMillis==row.startMillis}
+        if(released)hostExitWarnings.remove(id)
+        send(RunnerMessage("host-exit-status",id,state=if(released)"CLEAR" else "HOST_EXIT_LOCAL_PENDING"))
+        return released
+    }
+    private val hostExitWarnings=ConcurrentHashMap<String,String>()
+    private val hostExitChecks=ConcurrentHashMap.newKeySet<String>()
+    private fun recoverHostedExits()=recoverHostedExits(null)
+    private fun recoverHostedExits(drained:String?) {
+        val service=hosted ?: return
+        val rows=runCatching {service.verifiedHostStatus()}.getOrElse {return}
+        val blocked=rows.filter {(drained==null || it.id==drained) && !it.alive && !it.exitAcked && runCatching {UUID.fromString(it.id).toString()==it.id}.getOrDefault(false)}
+        // Clear only after a successful host inventory, never after an inaccessible host.
+        if(drained==null)(configs.keys+hostExitWarnings.keys).filter {id->blocked.none {it.id==id}}.forEach {id->
+            hostExitWarnings.remove(id);send(RunnerMessage("host-exit-status",id,state="CLEAR"))
+        }
+        for(row in blocked) {
+            fun verify() {
+                try {synchronized(operationLocks.computeIfAbsent(row.id){Any()}) {
+                    val id=row.id;val root=instanceRoot(id)
+                    val current=service.hostStatus().firstOrNull {it.id==id} ?: return@synchronized
+                    if(current.alive || current.exitAcked || current.pid!=row.pid || current.startMillis!=row.startMillis)return@synchronized
+                    if(processes[id]!=null || orphanAlive(id) || id in preparing || id in uploading || workspaces[id]?.busy()==true)return@synchronized
+                    // A lost control connection before the process waiter saved its proof can
+                    // use the exact durable dirty process identity and stored run token.
+                    val matchingDirty=dirty(id).takeIf {it.isRegularFile(LinkOption.NOFOLLOW_LINKS) && it.fileSize()<=128}?.readText()=="${row.pid}|${row.startMillis}"
+                    if(matchingDirty && stageHostedExitProof(id))return@synchronized
+                    val file=root.resolve("host-exit-proof.json")
+                    val proof=if(file.isRegularFile(LinkOption.NOFOLLOW_LINKS) && file.fileSize()<=65536)runCatching {mapper.readValue<HostedExitProof>(file.readText())}.getOrNull() else null
+                    val candidate=proof?.takeIf {it.matches(current)}
+                    if(candidate==null){hostExitWarning(id,"HOST_EXIT_MISSING_PROOF","EXIT_UNACKED · 정확한 PID/시작 시각 및 이전 실행 토큰 증거 없음. 기존 파일과 상주 종료 기록을 보존했습니다. 관리자 진단이 필요합니다.");return@synchronized}
+                    if(dirty(id).exists() || snapshots(id).list().isNotEmpty() || listOf("folder-import.pending","local-stop.ack-pending.json","upload.pending","install-sync.pending").any {root.resolve(it).exists(LinkOption.NOFOLLOW_LINKS)} || localEdits(id).exists()){
+                        hostExitWarning(id,"HOST_EXIT_LOCAL_PENDING","EXIT_UNACKED · 실행기에 미완료 파일 인계 표시가 남아 있습니다. 원본·전송 기록을 보존하고 정상 인계를 기다립니다.");return@synchronized
+                    }
+                    val check=http("POST","/api/runners/transfer/$id/host-exit-confirm",HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(candidate)),"application/json",Duration.ofSeconds(8))
+                    if(check.statusCode()!=200 || !mapper.readTree(check.body()).path("confirmed").asBoolean()){
+                        hostExitWarning(id,"HOST_EXIT_MANAGER_UNCONFIRMED","EXIT_UNACKED · 관리 서버에 동일 실행의 확정된 종료 복사본 증거가 없거나 인계 진행 중입니다. 기존 기록을 보존했습니다.");return@synchronized
+                    }
+                    if(!service.acknowledgeExactExit(candidate))return@synchronized
+                    hostExitWarnings.remove(id)
+                    send(RunnerMessage("host-exit-status",id,state="CLEAR"))
+                    send(RunnerMessage("log",id,"output",version(),"이전 상주 게임의 정확한 종료 승인 기록을 복구했습니다. 서버 데이터는 변경하지 않았습니다."))
+                }}catch(e:Exception){hostExitWarning(row.id,"HOST_EXIT_VERIFICATION_FAILED","EXIT_UNACKED · 상주 서비스 또는 관리 서버 검증을 완료하지 못했습니다. 기록을 보존했습니다.")}
+            }
+            if(drained!=null)verify()
+            else if(hostExitChecks.add(row.id))workers.submit {
+                try {verify()} finally {hostExitChecks.remove(row.id)}
+            }
+        }
+    }
+    private fun hostExitWarning(id:String,reason:String,message:String){
+        send(RunnerMessage("host-exit-status",id,state=reason))
+        if(hostExitWarnings.put(id,message)!=message)send(RunnerMessage("log",id,"warn",version(),message))
+    }
     private fun recoverStates() {
         home.resolve("instances").takeIf {it.exists()}?.listDirectoryEntries()?.filter {it.isDirectory() && it.resolve("stopped-snapshots").isDirectory()}?.forEach {dir->
             val id=dir.name
             configs[id] ?: runCatching {mapper.readValue<Instance>(dir.resolve("instance.json").readText())}.getOrNull()?.let {configs[id]=it}
-            if(configs[id]!=null && (configs[id]?.fileSyncEnabled==false || snapshots(id).list().isNotEmpty()))workers.submit {uploadStopped(id)}
+            if(configs[id]!=null && (configs[id]?.fileSyncEnabled==false || copiesWaiting(id)))workers.submit {uploadStopped(id)}
         }
 
-        processes.forEach { (id,process)->report(id,process) }
-        home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { dirs -> dirs.filter { it.isDirectory() && ((it.resolve("dirty").exists() || it.resolve("local-stop.ack-pending.json").exists()) && processes[it.fileName.toString()]?.isAlive!=true || snapshots(it.fileName.toString()).list().isNotEmpty()) }.forEach { dir ->
+        processes.forEach { (id,process)->runCatching {report(id,process)} }
+        home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { dirs -> dirs.filter(::awaitsHandoff).forEach { dir ->
             val id=dir.fileName.toString()
             if(orphanAlive(id))send(RunnerMessage("state",id,"UNKNOWN",version(),"실행기 재시작 전 Minecraft 프로세스가 계속 실행 중입니다"))
             else workers.submit { uploadStopped(id) }

@@ -2,6 +2,7 @@ import {SaveBar} from './SaveBar';
 import {memo,useEffect,useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
+import {useFirstLoad} from './connection';
 
 type Config={enabled:boolean;url:string;username:string};
 type View={config:Config;revision:number;passwordConfigured:boolean};
@@ -14,7 +15,8 @@ export const WebDavSettings=memo(function WebDavSettings({instances}:{instances:
  const [password,setPassword]=useState(''),[clearPassword,setClearPassword]=useState(false),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false);
  const [statuses,setStatuses]=useState<Record<string,Status>>({}),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const load=async()=>{const value=await api<View>('/admin/webdav');if(!value?.config)return;setView(value);setConfig(value.config);setPassword('');setClearPassword(false);setDirty(false);};
- useEffect(()=>{let live=true;let timer:ReturnType<typeof setTimeout>;load().catch(e=>setError(e.message));const poll=async()=>{try{if(!document.hidden&&instances.length){const entries=await Promise.all(instances.map(async i=>[i.config.id,await api<Status>(`/admin/webdav/status/${i.config.id}`)] as const));if(live)setStatuses(Object.fromEntries(entries));}}catch{}finally{if(live)timer=setTimeout(poll,10000);}};poll();return()=>{live=false;clearTimeout(timer);};},[instances.map(i=>i.config.id).join(',')]);
+ useFirstLoad(load,setError);
+ useEffect(()=>{let live=true;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{if(!document.hidden&&instances.length){const answers=await Promise.allSettled(instances.map(async i=>[i.config.id,await api<Status>(`/admin/webdav/status/${i.config.id}`)] as const));const known=Object.fromEntries(answers.flatMap(a=>a.status==='fulfilled'?[a.value]:[]));if(live)setStatuses(old=>({...old,...known}));}}finally{if(live)timer=setTimeout(poll,10000);}};poll();return()=>{live=false;clearTimeout(timer);};},[instances.map(i=>i.config.id).join(',')]);
  async function run(action:()=>Promise<void>,message:string){setBusy(true);setError('');setNotice('');try{try{await action();}catch(e){if(!(e instanceof ApiError)||e.status!==428)throw e;await auth.login(true);await action();}setNotice(message);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  const change=(next:Config)=>{setConfig(next);setDirty(true);};
  return <section className="webdav-settings"><h2>WebDAV 서버 데이터 동기화</h2><p>서버가 완전히 종료된 뒤 변경된 파일만 클라우드에 올립니다. 큰 파일이 바뀌면 그 파일 전체를 전송합니다.</p>

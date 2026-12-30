@@ -2,6 +2,7 @@ import {useEffect,useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
 import {SaveBar} from './SaveBar';
+import {useFirstLoad} from './connection';
 type Root={id:string;name:string;path:string};
 type Policy={roots:Root[];executables:string[];engine:string};
 type FileView={path:string;content:string;digest:string};
@@ -10,16 +11,16 @@ type View={policy:Policy;tasks:Task[];aider:{available:boolean;message:string}};
 const terminal=(t:Task)=>['APPLIED','CANCELLED','FAILED'].includes(t.state);
 export function AssistantPanel(){
  const auth=useAuth();const [policy,setPolicy]=useState<Policy>({roots:[],executables:[],engine:'native'}),[savedPolicy,setSavedPolicy]=useState<Policy>({roots:[],executables:[],engine:'native'}),[tasks,setTasks]=useState<Task[]>([]),[loaded,setLoaded]=useState(false);
- const [rootId,setRootId]=useState(''),[purpose,setPurpose]=useState(''),[files,setFiles]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[code,setCode]=useState('');
+ const [rootId,setRootId]=useState(''),[purpose,setPurpose]=useState(''),[files,setFiles]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[pollError,setPollError]=useState(''),[code,setCode]=useState('');
  const [query,setQuery]=useState(''),[source,setSource]=useState('gmail'),[from,setFrom]=useState(''),[until,setUntil]=useState(''),[googleConsent,setGoogleConsent]=useState(false),[answer,setAnswer]=useState('');
  async function load(initial=false){const view=await api<View>('/admin/assistant');setTasks(view.tasks);if(initial){setPolicy(view.policy);setSavedPolicy(view.policy);setRootId(view.policy.roots[0]?.id??'');setLoaded(true);}}
- useEffect(()=>{load(true).catch(e=>setError(e.message));},[]);
- useEffect(()=>{if(!tasks.some(t=>['PREPARING','APPLYING'].includes(t.state)))return;const timer=setInterval(()=>{load().catch(e=>setError(e.message));},2000);return()=>clearInterval(timer);},[tasks]);
+ useFirstLoad(()=>load(true),setPollError);
+ useEffect(()=>{if(!tasks.some(t=>['PREPARING','APPLYING'].includes(t.state)))return;const timer=setInterval(()=>{load().then(()=>setPollError('')).catch(e=>setPollError(e.message));},2000);return()=>clearInterval(timer);},[tasks]);
  async function run(action:()=>Promise<unknown>){setBusy(true);setError('');try{try{await action();}catch(e){if(!(e instanceof ApiError)||e.status!==428)throw e;await auth.login(true);await action();}await load();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  function root(index:number,field:keyof Root,value:string){setPolicy({...policy,roots:policy.roots.map((r,i)=>i===index?{...r,[field]:value}:r)});}
  return <section className="discord-settings" aria-labelledby="assistant-title"><h2 id="assistant-title">로컬 비서 · 파일과 개인 정보 조회</h2>
  <p>Discord의 <code>/agent</code>는 전체 경로·명령을 다루는 프로젝트 에이전트입니다. <code>/agent setting</code>에서 개인 기본 모델·Thinking·명시적 승인을 설정하고 <code>/agent channel</code>로 대화를 이어가세요. 아래 웹 파일 초안은 기존 제한 모드를 유지하며, 복사본과 클라우드 검토 후 최종 승인으로 반영합니다. 메일·일정 조회도 별도로 사용할 수 있습니다.</p>
- {error&&<p role="alert" className="alert error-banner">{error}</p>}
+ {(error||pollError)&&<p role="alert" className="alert error-banner">{error||pollError}</p>}
  <details><summary>파일 접근 권한과 편집 엔진</summary><p>관리 앱 컴퓨터의 기존 텍스트 파일 1~5개, 각 48KB까지 지원합니다. 관련 구간을 골라 작은 변경을 만듭니다. 새 파일·삭제·이동·비밀 값·관리 앱 데이터 접근은 지원하지 않습니다. 파일 접근·수정은 현재 macOS 관리 앱에서만 지원합니다. Linux와 Windows에서는 접근을 차단합니다. 파일 하나의 교체는 원자적이며, 여러 파일 도중 충돌하면 외부 변경을 보존하면서 복구를 시도하고 사본을 남깁니다.</p>
  <fieldset disabled={busy||!loaded}>{policy.roots.map((r,i)=><div className="discord-rule" key={i}>
  <label>폴더 ID<input aria-label={`폴더 ID ${i+1}`} value={r.id} onChange={e=>root(i,'id',e.target.value)}/></label>

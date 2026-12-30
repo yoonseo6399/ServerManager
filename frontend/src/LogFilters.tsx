@@ -1,5 +1,6 @@
 import {memo,useEffect,useRef,useState} from 'react';
 import {api} from './http';
+import {patient} from './connection';
 import type {ParsedLog} from './logParser';
 export type FilterRules={keywords:string[];mods:string[];onlyDebug:boolean};
 type Preset={id:string;name:string;rules:FilterRules};
@@ -9,7 +10,7 @@ export const defaultRules:FilterRules={keywords:[],mods:[],onlyDebug:true};
 const defaults=():View=>({config:{enabled:true,rules:defaultRules,presets:[],activeId:null},revision:0});
 export function useLogFilters(id:string){
  const [view,setView]=useState<View>(defaults),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');const generation=useRef(0),lock=useRef<number|null>(null);
- useEffect(()=>{const epoch=++generation.current;setView(defaults());setReady(false);setBusy(false);setError('');api<View>('/log-filters/'+id).then(v=>{if(epoch===generation.current){setView(v?.config&&Array.isArray(v.config.presets)?v:defaults());setReady(true);}}).catch(e=>{if(epoch===generation.current){setError(e.message);setReady(true);}});return()=>{generation.current++;};},[id]);
+ useEffect(()=>{const epoch=++generation.current;setView(defaults());setReady(false);setBusy(false);setError('');patient(()=>api<View>('/log-filters/'+id),()=>{if(epoch!==generation.current)throw Error();}).then(v=>{if(epoch===generation.current){setView(v?.config&&Array.isArray(v.config.presets)?v:defaults());setReady(true);}}).catch(e=>{if(epoch===generation.current){setError(e.message);setReady(true);}});return()=>{generation.current++;};},[id]);
  const change=(config:FilterConfig)=>setView(v=>({...v,config}));
  async function save(config:FilterConfig){const epoch=generation.current;if(lock.current===epoch)return false;lock.current=epoch;setBusy(true);setError('');try{const next=await api<View>('/log-filters/'+id,'PUT',{config,revision:view.revision});if(epoch===generation.current){setView(next);return true;}return false;}catch(e){if(epoch===generation.current)setError((e as Error).message);return false;}finally{if(lock.current===epoch)lock.current=null;if(epoch===generation.current)setBusy(false);}}
  return {config:view.config,ready,busy,error,change,save};

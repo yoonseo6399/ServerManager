@@ -84,10 +84,31 @@ class GameHostService(private val home:Path,private val version:String,private v
     @Volatile var onRelayMessage:((String)->Unit)?=null
 
     private inner class Controller(val socket:Socket,val id:String) {
-        val out=PrintWriter(socket.getOutputStream().bufferedWriter(Charsets.UTF_8),false)
-        @Volatile var lastPong=System.currentTimeMillis()
-        fun send(node:Map<String,Any?>):Boolean=synchronized(out) {out.println(mapper.writeValueAsString(node));out.flush();!out.checkError()}
-        fun close(){runCatching {socket.close()}}
+        private val outbox=LinkedBlockingQueue<String>(ringSize*2+2000)
+        @Volatile private var ended=false
+        /** Monotonic, so a computer waking from sleep does not find every lease expired. */
+        @Volatile var lastPong=System.nanoTime()
+        fun leaseExpired()=System.nanoTime()-lastPong>TimeUnit.MILLISECONDS.toNanos(leaseMillis)
+        /**
+         * Never waits for the controller. The callers drain a game's output or check leases, so a controller that stopped reading
+         * would otherwise freeze the game itself. It is dropped instead and can attach again; the ring still has its lines.
+         */
+        fun send(node:Map<String,Any?>):Boolean {
+            if(ended)return false
+            if(outbox.offer(mapper.writeValueAsString(node)))return true
+            close();return false
+        }
+        fun writeLoop() {
+            try {
+                val out=socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
+                while(!ended) {
+                    var next:String?=outbox.poll(1,TimeUnit.SECONDS) ?: continue
+                    while(next!=null){out.write(next);out.write("\n");next=outbox.poll()}
+                    out.flush()
+                }
+            } catch(_:Exception) {} finally {close()}
+        }
+        fun close(){ended=true;outbox.clear();runCatching {socket.close()}}
     }
 
     fun port():Int=server.localPort
@@ -129,8 +150,8 @@ class GameHostService(private val home:Path,private val version:String,private v
         try {tmp.writeBytes(mapper.writeValueAsBytes(body));Files.move(tmp,stateFile,ATOMIC_MOVE,REPLACE_EXISTING)} finally {tmp.deleteIfExists()}
     }
     private fun acceptLoop() {
-        while(!closed) {
-            val socket=runCatching {server.accept()}.getOrNull() ?: break
+        while(true) {
+            val socket=server.nextConnection {!closed} ?: break
             io.submit {serve(socket)}
         }
     }
@@ -152,7 +173,7 @@ class GameHostService(private val home:Path,private val version:String,private v
             try {Thread.sleep(pingMillis)} catch(_:InterruptedException){return}
             runCatching {expireReplacement()}
             val c=controller ?: continue
-            if(System.currentTimeMillis()-c.lastPong>leaseMillis){c.close();continue}
+            if(c.leaseExpired()){c.close();continue}
             c.send(mapOf("t" to "ping"))
         }
     }
@@ -183,16 +204,16 @@ class GameHostService(private val home:Path,private val version:String,private v
             val controllerId=hello.path("controller").asText("").take(64)
             synchronized(this) {
                 val existing=controller
-                if(existing!=null && !existing.socket.isClosed && System.currentTimeMillis()-existing.lastPong<=leaseMillis){raw(mapOf("t" to "reject","reason" to "CONTROLLER_ACTIVE"));return}
+                if(existing!=null && !existing.socket.isClosed && !existing.leaseExpired()){raw(mapOf("t" to "reject","reason" to "CONTROLLER_ACTIVE"));return}
                 existing?.close()
-                me=Controller(socket,controllerId).also {controller=it}
+                me=Controller(socket,controllerId).also {next->controller=next;io.execute {next.writeLoop()}}
             }
             val c=me!!;socket.soTimeout=0
             // Replace the raw writer with the controller's serialized one for everything after this point.
-            c.send(mapOf("t" to "welcome","protocol" to protocol,"version" to version,"pid" to ProcessHandle.current().pid(),"caps" to listOf("replace-drain","udp-port-reservations"),"instances" to statuses()))
+            c.send(mapOf("t" to "welcome","protocol" to protocol,"version" to version,"pid" to ProcessHandle.current().pid(),"java" to System.getProperty("java.runtime.version"),"caps" to listOf("replace-drain","udp-port-reservations","exact-exit-ack"),"instances" to statuses()))
             while(!closed) {
                 val line=readLine(reader) ?: break
-                c.lastPong=System.currentTimeMillis()
+                c.lastPong=System.nanoTime()
                 val msg=mapper.readTree(line)
                 handle(c,msg)
             }
@@ -245,7 +266,7 @@ class GameHostService(private val home:Path,private val version:String,private v
                 synchronized(game.ring){replay=game.ring.filter {it.first>after};first=game.ring.firstOrNull()?.first ?: (game.seq.get()+1)}
                 val gap=if(after+1<first && game.seq.get()>after)mapOf("gapFrom" to after+1,"gapTo" to first-1) else emptyMap()
                 ok(mapOf("pid" to game.pid,"startMillis" to game.startMillis,"alive" to game.alive(),"exitCode" to game.exitCode,"lastSeq" to game.seq.get(),"ready" to game.ready)+gap)
-                replay.forEach {(s,l)->c.send(mapOf("t" to "console","id" to id,"seq" to s,"line" to l,"replay" to true))}
+                replay.forEach {(s,l)->c.send(mapOf("t" to "console","id" to id,"seq" to s,"line" to l.take(8192),"replay" to true))}
                 c.send(mapOf("t" to "attached","id" to id,"lastSeq" to game.seq.get()))
             }
             "stdin" -> {
@@ -273,6 +294,7 @@ class GameHostService(private val home:Path,private val version:String,private v
             "ack-exit" -> {
                 val game=games[m.path("id").asText()] ?: return ok()
                 if(game.pid!=m.path("pid").asLong() || game.alive() || game.exitCode==null && game.managed)return fail("NOT_EXITED")
+                if(m.has("startMillis") && (m.path("startMillis").asLong()!=game.startMillis || game.exitCode==null || m.path("exitCode").asInt(Int.MIN_VALUE)!=game.exitCode))return fail("WRONG_PROCESS")
                 game.exitAcked=true;games.remove(game.id,game);persist();ok()
             }
             "prepare-replacement" -> {
@@ -319,7 +341,10 @@ class GameHostService(private val home:Path,private val version:String,private v
             try {relay().prepareVoicechat(id,directory)} catch(e:Exception){return fail("VOICECHAT_CONFIG_FAILED",mapOf("detail" to (e.message ?: "음성 설정 실패").take(200)))}
             val builder=ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
             val env=m.path("env");if(env.isObject)builder.environment().apply {clear();env.fields().forEach {(k,v)->put(k,v.asText())}}
-            val process=try {builder.start()} catch(e:Exception){return fail("START_FAILED",mapOf("detail" to (e.message ?: e.javaClass.simpleName).take(300)))}
+            val process=try {builder.start()} catch(e:Exception) {
+                val text=e.message ?: e.javaClass.simpleName
+                return fail("START_FAILED",mapOf("detail" to if("spawn helper" in text)"새 설치가 상주 서비스의 Java를 바꿔 프로그램을 시작할 수 없습니다. 실행 중인 서버를 모두 종료한 뒤 다시 시작하세요" else text.take(300)))
+            }
             val started=process.toHandle().info().startInstant().map {it.toEpochMilli()}.orElse(System.currentTimeMillis())
             Game(id,process,process.pid(),started).also {it.port=m.path("port").takeIf {p->p.isInt}?.asInt();games[id]=it}
         }
@@ -349,7 +374,9 @@ class GameHostService(private val home:Path,private val version:String,private v
 }
 
 /** Process view of a game owned by the resident host, so existing runner code can treat it like a normal Process. */
-class HostedProcess(private val client:GameHostClient,val id:String,private val pid:Long,internal val startMillis:Long):Process() {
+class HostedProcess(connection:GameHostClient,val id:String,private val pid:Long,internal val startMillis:Long):Process() {
+    /** Replaced after a reconnect to the host, so everyone holding this process keeps its console, commands and exit. */
+    @Volatile internal var client=connection
     private val exit=CountDownLatch(1)
     private val console=QueueInputStream()
     @Volatile private var code:Int?=null
@@ -363,11 +390,22 @@ class HostedProcess(private val client:GameHostClient,val id:String,private val 
     private val pendingSeqs=java.util.ArrayDeque<Long>()
     /** Highest console sequence the consumer has fully handled (for example written to its log file). */
     @Volatile var writtenSeq=0L;private set
-    internal fun feed(seq:Long,line:String){synchronized(pendingSeqs){pendingSeqs.addLast(seq)};console.put((line+"\n").toByteArray())}
+    /** Highest console sequence received from the host; a new connection continues after it. */
+    @Volatile internal var fedSeq=0L;private set
+    internal fun feed(seq:Long,line:String){fedSeq=seq;synchronized(pendingSeqs){pendingSeqs.addLast(seq)};console.put((line+"\n").toByteArray())}
     /** Call once per line read from [getInputStream], after that line has been persisted. */
     fun markWritten(){synchronized(pendingSeqs){pendingSeqs.pollFirst()?.let {writtenSeq=it}}}
     fun savePosition(file:Path){runCatching {file.parent?.createDirectories();file.writeText(writtenSeq.toString())}}
-    internal fun finished(exitCode:Int){code=exitCode;console.finish();exit.countDown()}
+    @Synchronized internal fun finished(exitCode:Int){if(code!=null)return;code=exitCode;console.finish();exit.countDown()}
+    private fun handle()=ProcessHandle.of(pid).orElse(null)
+    private fun startOf(handle:ProcessHandle?)=handle?.info()?.startInstant()?.map {it.toEpochMilli()}?.orElse(null)
+    /** For a game no host can report on: ends this view once the operating system shows that exact process is gone. */
+    internal fun finishIfGone():Boolean {
+        if(!isAlive)return true
+        val handle=handle()
+        if(HostLifecycle.possiblySameProcess(handle?.isAlive==true,startMillis,startOf(handle)))return false
+        finished(-1);return true
+    }
     override fun getOutputStream():OutputStream=stdin
     override fun getInputStream():InputStream=console
     override fun getErrorStream():InputStream=InputStream.nullInputStream()
@@ -376,13 +414,21 @@ class HostedProcess(private val client:GameHostClient,val id:String,private val 
     override fun exitValue():Int=code ?: throw IllegalThreadStateException("process hasn't exited")
     override fun isAlive():Boolean=exit.count>0
     override fun destroy(){client.stop(id,pid)}
-    override fun destroyForcibly():Process{client.kill(id,pid);return this}
+    /** A restarted host refuses to control games it did not start, and a lost one cannot answer; a forced stop must still work then. */
+    override fun destroyForcibly():Process {
+        if(client.kill(id,pid).isSuccess || !isAlive)return this
+        val handle=handle() ?: return this
+        if(startOf(handle)!=startMillis)return this
+        handle.descendants().use {children->children.forEach {runCatching {it.destroyForcibly()}}}
+        runCatching {handle.destroyForcibly()}
+        return this
+    }
     override fun pid():Long=pid
     override fun toHandle():ProcessHandle=ProcessHandle.of(pid).orElseThrow()
     override fun info():ProcessHandle.Info=toHandle().info()
 }
 
-class GameHostRejected(val reason:String):java.io.IOException(reason)
+class GameHostRejected(val reason:String,detail:String=""):java.io.IOException(listOf(reason,detail).filter {it.isNotBlank()}.joinToString(": "))
 
 /** Controller side. A new client attaches after a controller update; it never restarts or duplicates a game. */
 class GameHostClient private constructor(private val socket:Socket,private val reader:BufferedReader,private val controllerId:String):AutoCloseable {
@@ -394,16 +440,28 @@ class GameHostClient private constructor(private val socket:Socket,private val r
     @Volatile var hostVersion="";private set
     @Volatile var hostProtocol=0;private set
     @Volatile var hostPid=0L;private set
+    /** The Java the host runs on; hosts older than 0.7.0-beta.67 do not name it. */
+    @Volatile var hostJava="";private set
     /** Features of the connected host. Hosts older than the drain protocol send none. */
     @Volatile var hostCaps:Set<String> =emptySet();private set
     @Volatile var initial:List<HostInstanceStatus> =emptyList();private set
+    /** An older host lacks later fixes, and one whose Java was replaced by an installation cannot start any program. */
+    fun outdated(version:String)=hostVersion!=version || hostJava.isNotEmpty() && hostJava!=System.getProperty("java.runtime.version")
     @Volatile var disconnected=false;private set
     /** Delivers every console line exactly once in order per instance; replays are de-duplicated by sequence number. */
     var onConsole:(String,Long,String)->Unit={_,_,_->}
-    var onRelay:(String)->Unit={}
+    @Volatile var onRelay:(String)->Unit={}
     var onExit:(String,Long,Int)->Unit={_,_,_->}
     private val lastSeq=ConcurrentHashMap<String,Long>()
-    private val attachedLatches=ConcurrentHashMap<String,CountDownLatch>()
+    /** Live output and the exit of a game whose earlier lines are still being replayed; both are handed on after the replay. */
+    private class Replay {
+        val done=CountDownLatch(1);val live=ArrayList<Pair<Long,String>>();var exit:JsonNode?=null
+        var released=false;@Volatile var complete=false
+    }
+    private val replays=ConcurrentHashMap<String,Replay>()
+    /** Relay output waits for the manager connection. The reader must stay free to answer the host's pings meanwhile. */
+    private val relayOut=java.util.concurrent.ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,LinkedBlockingQueue(1000),
+        {r->Thread(r,"game-host-relay-out").apply {isDaemon=true}},java.util.concurrent.ThreadPoolExecutor.DiscardPolicy()).apply {allowCoreThreadTimeOut(true)}
 
     companion object {
         fun readEndpoint(home:Path):HostEndpoint? {
@@ -440,7 +498,7 @@ class GameHostClient private constructor(private val socket:Socket,private val r
     }
     private fun accept(welcome:JsonNode) {
         hostVersion=welcome.path("version").asText();hostProtocol=welcome.path("protocol").asInt()
-        hostPid=welcome.path("pid").asLong(0);hostCaps=welcome.path("caps").map {it.asText()}.toSet()
+        hostPid=welcome.path("pid").asLong(0);hostJava=welcome.path("java").asText("");hostCaps=welcome.path("caps").map {it.asText()}.toSet()
         initial=welcome.path("instances").map {mapper.treeToValue(it,HostInstanceStatus::class.java)}
         Thread({readLoop()},"game-host-client").apply {isDaemon=true;start()}
     }
@@ -449,10 +507,13 @@ class GameHostClient private constructor(private val socket:Socket,private val r
         val req="r"+counter.incrementAndGet();val future=java.util.concurrent.CompletableFuture<JsonNode>();pending[req]=future
         try {
             if(!send(map+("req" to req)))throw java.io.IOException("서비스 연결이 끊겼습니다")
+            // The reader fails every request it knows of when it ends; one registered just after that would wait in vain.
+            if(disconnected)future.completeExceptionally(java.io.IOException("서비스 연결이 끊겼습니다"))
             val reply=future.get(timeoutMillis,TimeUnit.MILLISECONDS)
-            if(reply.path("t").asText()=="error")throw GameHostRejected(reply.path("reason").asText("ERROR"))
+            if(reply.path("t").asText()=="error")throw GameHostRejected(reply.path("reason").asText("ERROR"),reply.path("detail").asText(""))
             return reply
-        } catch(e:java.util.concurrent.TimeoutException){throw java.io.IOException("서비스 응답 시간 초과")} finally {pending.remove(req)}
+        } catch(e:java.util.concurrent.TimeoutException){throw java.io.IOException("서비스 응답 시간 초과")}
+        catch(e:java.util.concurrent.ExecutionException){throw e.cause as? java.io.IOException ?: java.io.IOException(e.cause)} finally {pending.remove(req)}
     }
     private fun readLoop() {
         try {
@@ -463,49 +524,96 @@ class GameHostClient private constructor(private val socket:Socket,private val r
                     "ping" -> send(mapOf("t" to "pong"))
                     "ok","error" -> pending[m.path("req").asText()]?.complete(m)
                     "console" -> {
-                        val id=m.path("id").asText();val seq=m.path("seq").asLong()
-                        val fresh=synchronized(lastSeq){val prev=lastSeq[id] ?: 0;if(seq>prev){lastSeq[id]=seq;true}else false}
-                        if(fresh){processes[id]?.feed(seq,m.path("line").asText());onConsole(id,seq,m.path("line").asText())}
+                        val id=m.path("id").asText();val seq=m.path("seq").asLong();val text=m.path("line").asText()
+                        // A live line can overtake the replay that belongs before it; counting it first would discard the rest of the replay.
+                        val held=!m.path("replay").asBoolean() && hold(id) {it.live.add(seq to text)}
+                        if(!held)deliver(id,seq,text)
                     }
-                    "attached" -> attachedLatches[m.path("id").asText()]?.countDown()
-                    "exit" -> {val id=m.path("id").asText();processes[id]?.finished(m.path("code").asInt());onExit(id,m.path("pid").asLong(),m.path("code").asInt())}
-                    "relay" -> onRelay(m.path("body").asText())
+                    "attached" -> {val id=m.path("id").asText();replays[id]?.let {it.complete=true;release(id,it)}}
+                    "exit" -> {val id=m.path("id").asText();if(!hold(id) {it.exit=m})ended(id,m)}
+                    "relay" -> {val body=m.path("body").asText();relayOut.execute {runCatching {onRelay(body)}}}
                 }
             }
         } catch(_:Exception) {}
         disconnected=true
         pending.values.forEach {it.completeExceptionally(java.io.IOException("서비스 연결이 끊겼습니다"))}
+        replays.values.forEach {it.done.countDown()}
+        relayOut.shutdown()
+    }
+    private fun hold(id:String,keep:(Replay)->Unit):Boolean {
+        val replay=replays[id] ?: return false
+        return synchronized(replay) {if(replay.released)false else {keep(replay);true}}
+    }
+    private fun deliver(id:String,seq:Long,text:String) {
+        val fresh=synchronized(lastSeq){val prev=lastSeq[id] ?: 0;if(seq>prev){lastSeq[id]=seq;true}else false}
+        if(fresh){processes[id]?.feed(seq,text);onConsole(id,seq,text)}
+    }
+    private fun ended(id:String,m:JsonNode) {
+        val pid=m.path("pid").asLong();val code=m.path("code").asInt()
+        processes[id]?.takeIf {it.pid()==pid}?.finished(code);onExit(id,pid,code)
+    }
+    private fun release(id:String,replay:Replay) {
+        synchronized(replay) {
+            if(!replay.released) {
+                replay.released=true
+                replay.live.forEach {(seq,text)->deliver(id,seq,text)};replay.exit?.let {ended(id,it)}
+            }
+        }
+        replays.remove(id,replay);replay.done.countDown()
     }
     fun reservedUdpPorts():Set<Int> = if("udp-port-reservations" !in hostCaps)emptySet() else
         request(mapOf("t" to "udp-port-reservations")).path("ports").map {it.asInt()}.filter {it in 1024..65535}.toSet()
     fun status():List<HostInstanceStatus> =request(mapOf("t" to "status")).path("instances").map {mapper.treeToValue(it,HostInstanceStatus::class.java)}
     class StartResult(val process:HostedProcess,val duplicate:Boolean)
     fun start(id:String,command:List<String>,dir:Path,env:Map<String,String>,port:Int?=null):StartResult {
-        val reply=request(mapOf("t" to "start","id" to id,"command" to command,"dir" to dir.toString(),"env" to env)+(if(port!=null)mapOf("port" to port) else emptyMap()),30000)
-        val process=HostedProcess(this,id,reply.path("pid").asLong(),reply.path("startMillis").asLong());processes[id]=process
-        if(!reply.path("duplicate").asBoolean())attachInternal(id,0,process,adopting=false) else attachInternal(id,lastSeq[id] ?: 0,process)
-        return StartResult(process,reply.path("duplicate").asBoolean())
+        val replay=Replay().also {replays[id]=it}
+        try {
+            val reply=request(mapOf("t" to "start","id" to id,"command" to command,"dir" to dir.toString(),"env" to env)+(if(port!=null)mapOf("port" to port) else emptyMap()),30000)
+            val pid=reply.path("pid").asLong();val startMillis=reply.path("startMillis").asLong();val duplicate=reply.path("duplicate").asBoolean()
+            val known=processes[id]?.takeIf {duplicate && it.pid()==pid && it.startMillis==startMillis && it.isAlive}
+            val process=known ?: HostedProcess(this,id,pid,startMillis)
+            attachInternal(id,if(duplicate)lastSeq[id] ?: 0 else 0,process,replay)
+            return StartResult(process,duplicate)
+        } finally {release(id,replay)}
     }
     /** Reconnect to a game that survived a controller update. Missed console output is replayed from [afterSeq]. */
     fun adopt(id:String,afterSeq:Long=0):HostedProcess? {
         val info=status().firstOrNull {it.id==id && it.managed && it.alive} ?: return null
-        val process=HostedProcess(this,id,info.pid,info.startMillis);processes[id]=process
-        attachInternal(id,afterSeq,process);return process
+        val process=HostedProcess(this,id,info.pid,info.startMillis)
+        attach(id,afterSeq,process);return process
     }
-    private fun attachInternal(id:String,afterSeq:Long,process:HostedProcess,adopting:Boolean=true) {
-        val latch=CountDownLatch(1);attachedLatches[id]=latch
-        lastSeq.remove(id);if(afterSeq>0)lastSeq[id]=afterSeq
+    /**
+     * Takes over a process object from an earlier connection, continuing its console after the last line it received.
+     * False when this host does not control that exact process, for example because the host itself was restarted.
+     */
+    internal fun resume(process:HostedProcess):Boolean {
+        val row=status().firstOrNull {it.id==process.id && it.pid==process.pid() && it.startMillis==process.startMillis} ?: return false
+        if(!row.managed) {
+            if(row.alive || row.exitCode==null)return false
+            process.finished(row.exitCode);return true
+        }
+        process.client=this
+        attach(process.id,process.fedSeq,process);return true
+    }
+    private fun attach(id:String,afterSeq:Long,process:HostedProcess) {
+        val replay=Replay().also {replays[id]=it}
+        try {attachInternal(id,afterSeq,process,replay)} finally {release(id,replay)}
+    }
+    private fun attachInternal(id:String,afterSeq:Long,process:HostedProcess,replay:Replay) {
+        processes[id]=process
+        synchronized(lastSeq){if(afterSeq>0)lastSeq[id]=afterSeq else lastSeq.remove(id)}
         val reply=request(mapOf("t" to "attach","id" to id,"afterSeq" to afterSeq))
         process.readyAtAttach=reply.path("ready").asBoolean()
-        if(!reply.path("alive").asBoolean()){reply.path("exitCode").takeIf {!it.isNull}?.let {process.finished(it.asInt())}}
-        else if(!latch.await(10,TimeUnit.SECONDS))throw java.io.IOException("콘솔 재생이 끝나지 않았습니다")
-        attachedLatches.remove(id)
+        if(!replay.done.await(10,TimeUnit.SECONDS) || !replay.complete)throw java.io.IOException("콘솔 재생이 끝나지 않았습니다")
+        // Only now: the final lines of a game that ended early are part of the replay.
+        if(!reply.path("alive").asBoolean())reply.path("exitCode").takeIf {it.isInt}?.let {process.finished(it.asInt())}
     }
     fun stdin(id:String,pid:Long,line:String)=request(mapOf("t" to "stdin","id" to id,"expectPid" to pid,"cmdId" to java.util.UUID.randomUUID().toString(),"line" to line))
     fun stdinWithId(id:String,pid:Long,cmdId:String,line:String)=request(mapOf("t" to "stdin","id" to id,"expectPid" to pid,"cmdId" to cmdId,"line" to line))
     fun stop(id:String,pid:Long)=runCatching {request(mapOf("t" to "stop","id" to id,"expectPid" to pid))}
     fun kill(id:String,pid:Long)=runCatching {request(mapOf("t" to "kill","id" to id,"expectPid" to pid))}
     fun ackExit(id:String,pid:Long)=request(mapOf("t" to "ack-exit","id" to id,"pid" to pid))
+    fun ackExactExit(id:String,pid:Long,startMillis:Long,exitCode:Int):Boolean {check("exact-exit-ack" in hostCaps) {"상주 서비스 정확한 종료 승인 기능이 필요합니다"};request(mapOf("t" to "ack-exit","id" to id,"pid" to pid,"startMillis" to startMillis,"exitCode" to exitCode));return true}
     /** Direct-relay control traffic (manager messages for the relay role that lives in the host). */
     fun relayForward(json:String)=send(mapOf("t" to "relay","body" to json))
     fun relaySession()=send(mapOf("t" to "relay-session"))

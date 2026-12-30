@@ -26,6 +26,8 @@ class DiscordMusicPanel(
     private val pending=ConcurrentHashMap<String,ScheduledFuture<*>>()
     private val inflight=ConcurrentHashMap.newKeySet<String>()
     private val pages=ConcurrentHashMap<String,Int>()
+    private val failures=ConcurrentHashMap<String,String>()
+    private val logger=org.slf4j.LoggerFactory.getLogger(DiscordMusicPanel::class.java)
 
     init { playback.setChangeListener { guildId -> refresh(guildId) } }
 
@@ -85,6 +87,17 @@ class DiscordMusicPanel(
 
     private fun update(guildId:String) {
         if(!inflight.add(guildId)) { refresh(guildId);return }
+        step(guildId) { show(guildId) }
+    }
+    /** Discord's library checks permissions before it sends anything and throws at once. The panel must be free again, or it asks for a refresh every second for ever. */
+    private fun step(guildId:String,action:()->Unit) {
+        try { action() } catch(e:Exception) {
+            inflight.remove(guildId)
+            if(failures.put(guildId,e.toString())!=e.toString())logger.warn("Discord music panel {}: {}",guildId,e.toString())
+        }
+    }
+
+    private fun show(guildId:String) {
         val jda=currentClient()
         val record=store.get(guildId)
         val channel=record?.let { jda?.getGuildById(guildId)?.getTextChannelById(it.channelId) }
@@ -97,11 +110,11 @@ class DiscordMusicPanel(
         if(record.panelId==null) { create(channel,record,embed,rows,jda);return }
         channel.editMessageEmbedsById(record.panelId,embed).setComponents(rows).setAllowedMentions(emptyList()).queue({
             inflight.remove(guildId)
-        },{ error ->
+        },{ error -> step(guildId) {
             if(error is ErrorResponseException && error.errorResponse==ErrorResponse.UNKNOWN_MESSAGE && store.get(guildId)==record && jda===currentClient()) {
                 store.put(record.copy(panelId=null));create(channel,record.copy(panelId=null),embed,rows,jda)
             } else inflight.remove(guildId)
-        })
+        } })
     }
 
     private fun create(channel:TextChannel,record:MusicChannelRecord,embed:MessageEmbed,rows:List<ActionRow>,jda:JDA) {
@@ -109,12 +122,13 @@ class DiscordMusicPanel(
         channel.sendMessageEmbeds(embed)
             .setComponents(rows)
             .setAllowedMentions(emptyList())
-            .queue({ message ->
+            .queue({ message -> step(record.guildId) {
+                // Pinning needs a permission of its own; without it the panel works all the same.
                 if(store.get(record.guildId)==record && jda===currentClient()) {
                     if(runCatching { store.put(record.copy(panelId=message.id)) }.isSuccess) message.pin().queue({}, {})
                 } else message.delete().queue({}, {})
                 inflight.remove(record.guildId)
-            }, { inflight.remove(record.guildId) })
+            } }, { inflight.remove(record.guildId) })
     }
 
     override fun close() {

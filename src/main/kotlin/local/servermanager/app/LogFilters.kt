@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import org.springframework.stereotype.Service
 import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.*
@@ -33,7 +32,7 @@ class LogFilterStore(private val root:Path) {
     }
     @Synchronized fun get(user:String,instance:String):LogFilterView {
         val p=file(user,instance);safe(p)
-        return if(p.exists()) {require(p.fileSize()<=256*1024);mapper.readValue(p.readText())} else LogFilterView()
+        return if(p.exists() && p.fileSize()>256*1024)error("로그 필터 파일이 너무 큽니다") else mapper.loadOptional(p,"로그 필터") {LogFilterView()}
     }
     @Synchronized fun save(user:String,instance:String,request:LogFilterView):LogFilterView {
         val before=get(user,instance)

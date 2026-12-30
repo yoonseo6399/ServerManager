@@ -21,11 +21,11 @@ class ProjectAgentStore(private val directory:Path) {
     private val file=directory.resolve("project-agent.json")
     private val metadataFile=directory.resolve("project-agent-context.json")
     private val outputFile=directory.resolve("project-agent-output.json")
-    private var outputLimits:Map<String,Int> = if(outputFile.exists())mapper.readValue(outputFile.readText())else emptyMap()
+    private var outputLimits:Map<String,Int> = mapper.loadOptional(outputFile,"프로젝트 에이전트 출력 제한") {emptyMap()}
     private val profilesFile=directory.resolve("project-agent-profiles.json")
-    private val profiles=if(profilesFile.exists())mapper.readValue<ProjectAgentProfiles>(profilesFile.readText())else ProjectAgentProfiles()
-    private val metadata=if(metadataFile.exists())mapper.readValue<ProjectAgentMetadata>(metadataFile.readText())else ProjectAgentMetadata()
-    private var data=(if(file.exists())mapper.readValue<ProjectAgentData>(file.readText()) else ProjectAgentData()).let {loaded->loaded.copy(gradleConsent=metadata.gradleConsent,channels=loaded.channels.mapValues {(id,channel)->channel.copy(contextLimit=(if(profiles.epochs[id]==metadata.epochs[id])profiles.limits[id]else null) ?: metadata.limits[id] ?: 2867,contextEpoch=metadata.epochs[id] ?: 0,executionWindow=profiles.windows[id] ?: 8192,outputTokens=profiles.outputs[id] ?: 4096)})}
+    private val profiles=mapper.loadOptional(profilesFile,"프로젝트 에이전트 문맥 설정") {ProjectAgentProfiles()}
+    private val metadata=mapper.loadOptional(metadataFile,"프로젝트 에이전트 문맥 설정") {ProjectAgentMetadata()}
+    private var data=mapper.loadOptional(file,"프로젝트 에이전트 채널·프로젝트") {ProjectAgentData()}.let {loaded->loaded.copy(gradleConsent=metadata.gradleConsent,channels=loaded.channels.mapValues {(id,channel)->channel.copy(contextLimit=(if(profiles.epochs[id]==metadata.epochs[id])profiles.limits[id]else null) ?: metadata.limits[id] ?: 2867,contextEpoch=metadata.epochs[id] ?: 0,executionWindow=profiles.windows[id] ?: 8192,outputTokens=profiles.outputs[id] ?: 4096)})}
     internal val profileDirectory:Path get()=directory
     @Synchronized internal fun piState(channel:ProjectAgentChannel):Path {
         val key=java.security.MessageDigest.getInstance("SHA-256").digest("${channel.guild}:${channel.channel}:${channel.user}:${channel.home}".toByteArray()).joinToString(""){"%02x".format(it)}
@@ -36,7 +36,7 @@ class ProjectAgentStore(private val directory:Path) {
     }
     private fun key(guild:String,user:String)="$guild:$user"
     private val plansFile=directory.resolve("project-agent-plans.json")
-    private var plans:Map<String,ProjectAgentTaskPlan> = if(plansFile.exists())mapper.readValue<Map<String,ProjectAgentTaskPlan>>(plansFile.readText()).filterKeys {profiles.epochs[it]==metadata.epochs[it]}else emptyMap()
+    private var plans:Map<String,ProjectAgentTaskPlan> = mapper.loadOptional<Map<String,ProjectAgentTaskPlan>>(plansFile,"프로젝트 에이전트 작업 계획") {emptyMap()}.filterKeys {profiles.epochs[it]==metadata.epochs[it]}
     @Synchronized fun taskPlan(channel:String)=plans[channel]
     @Synchronized fun savePlan(channel:String,value:ProjectAgentTaskPlan,epoch:Long) {
         check(data.channels[channel]?.contextEpoch==epoch) {"문맥 설정이 바뀌어 계획 저장을 중단했습니다."}

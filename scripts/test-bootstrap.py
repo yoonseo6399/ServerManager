@@ -3,7 +3,7 @@
 import pathlib,tempfile,subprocess,os,time,hashlib,shutil
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 JAVA=pathlib.Path(os.environ.get('JAVA_HOME') or subprocess.check_output(['/usr/libexec/java_home','-v','21'],text=True).strip())/'bin'
-SOURCE='''import java.nio.file.*; public class FakeServer { public static void main(String[] args)throws Exception {String v=System.getenv("SERVER_MANAGER_EXPECTED_VERSION");Path h=Path.of(System.getenv("SERVER_MANAGER_HOME"));if(Files.exists(h.resolve("fail-next")) && v.equals("0.4.0-beta.2"))System.exit(1);Files.writeString(Path.of(System.getenv("SERVER_MANAGER_READY_FILE")),"ready");Files.writeString(h.resolve("started-version"),v);if(v.equals("0.3.0") && Files.exists(h.resolve("updates/pending.txt"))){Thread.sleep(800);System.exit(75);}Thread.sleep(120000);}}'''
+SOURCE='''import java.nio.file.*; public class FakeServer { public static void main(String[] args)throws Exception {String v=System.getenv("SERVER_MANAGER_EXPECTED_VERSION");Path h=Path.of(System.getenv("SERVER_MANAGER_HOME"));if(Files.exists(h.resolve("fail-next")) && v.equals("0.4.0-beta.2"))System.exit(1);Files.writeString(Path.of(System.getenv("SERVER_MANAGER_READY_FILE")),"ready");Files.writeString(h.resolve("started-version"),v);Files.writeString(h.resolve("starts"),v+"\\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);if(Files.exists(h.resolve("crash-next"))||Files.exists(h.resolve("quit-next"))){Thread.sleep(800);if(Files.deleteIfExists(h.resolve("crash-next")))Runtime.getRuntime().halt(137);Files.delete(h.resolve("quit-next"));System.exit(0);}if(h.resolve("bad-folder").toFile().exists()&&Files.exists(h.resolve("pending-data-location.txt"))){Thread.sleep(800);System.exit(75);}if(v.equals("0.3.0") && Files.exists(h.resolve("updates/pending.txt"))){Thread.sleep(800);System.exit(75);}Thread.sleep(120000);}}'''
 def wait_for(test,timeout=20):
  deadline=time.time()+timeout
  while time.time()<deadline:
@@ -42,7 +42,27 @@ with tempfile.TemporaryDirectory(prefix='servermanager-bootstrap-') as name:
  try:
   wait_for(lambda:(home/'started-version').exists());assert (home/'started-version').read_text()=='0.3.0';assert (home/'update-error.txt').exists()
  finally:proc.terminate();proc.wait(timeout=10)
+ starts=lambda home:(home/'starts').read_text().split() if (home/'starts').exists() else []
+ # The package was fine when it was staged and is damaged when it should be used: the old version goes on.
+ home=root/'damaged-handover';prepare(home).write_text('damaged');proc=launch(home)
+ try:
+  wait_for(lambda:len(starts(home))==2);assert starts(home)==['0.3.0','0.3.0'];assert proc.poll() is None
+  assert (home/'update-error.txt').exists() and not (home/'updates/pending.txt').exists()
+ finally:proc.terminate();proc.wait(timeout=10)
+ # The folder chosen on the web page cannot be used any more, for example because its disk was removed.
+ home=root/'lost-folder';home.mkdir();(home/'bad-folder').mkdir();(home/'bad-folder/other.txt').write_text('not a profile');(home/'pending-data-location.txt').write_text(str(home/'bad-folder'));proc=launch(home)
+ try:
+  wait_for(lambda:len(starts(home))==2);assert proc.poll() is None and not (home/'pending-data-location.txt').exists()
+  assert (home/'data-location.txt').read_text().strip()==str(home/'data')
+ finally:proc.terminate();proc.wait(timeout=10)
+ # A crash is followed by a new start, a regular end is final.
+ home=root/'crash';home.mkdir();(home/'crash-next').touch();proc=launch(home)
+ try:
+  wait_for(lambda:len(starts(home))==2,30);assert proc.poll() is None and '137' in (home/'logs/app.log').read_text()
+ finally:proc.terminate();proc.wait(timeout=10)
+ home=root/'quit';home.mkdir();(home/'quit-next').touch();proc=launch(home)
+ assert proc.wait(timeout=20)==0 and starts(home)==['0.3.0']
  home=root/'profile';profile=root/'Chosen profiles';env=os.environ.copy();env.update(SERVER_MANAGER_APP_PATH=str(app),SERVER_MANAGER_HOME=str(home))
  subprocess.run([str(JAVA/'java'),'-jar',str(resources/'bootstrap.jar'),'--configure','--data-directory',str(profile)],env=env,check=True)
  assert pathlib.Path((home/'data-location.txt').read_text().strip())==profile.resolve()
-print('Bootstrap verified (BETA): signed upgrade, tamper rejection, startup rollback, profile folder selection')
+print('Bootstrap verified (BETA): signed upgrade, tamper rejection, startup rollback, damaged hand-over, lost folder, restart after a crash, profile folder selection')

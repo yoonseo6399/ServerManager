@@ -73,6 +73,7 @@ object SignedUpdates {
 }
 @Service
 class AppUpdates(private val desktop:DesktopLifecycle) {
+    private val logger=org.slf4j.LoggerFactory.getLogger(AppUpdates::class.java)
     private val mapper=jacksonObjectMapper()
     private val client=HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(15)).build()
     val current=javaClass.getResourceAsStream("/app-version.txt")!!.bufferedReader().use { it.readText().trim() }
@@ -88,12 +89,26 @@ class AppUpdates(private val desktop:DesktopLifecycle) {
     fun status()=mapOf("supported" to desktop.supervised,"rollbackSupported" to rollbackSupported,"enabled" to (desktop.supervised&&!disabled.exists()),"current" to current,"channel" to if(betaChannel) "BETA" else "STABLE","latest" to latest,"message" to message,"checkedAt" to checked,"checking" to checking,"repository" to "https://github.com/$repository","detail" to desktop.updates.snapshot())
     @Synchronized fun enabled(value:Boolean){check(desktop.supervised);if(value){disabled.deleteIfExists()}else{atomicText(disabled,"disabled");desktop.home.resolve("updates/pending.txt").deleteIfExists();desktop.updates.update(UpdateComponents.MANAGER_APP,current,null,"IDLE",message="자동 업데이트 적용을 해제했습니다")}}
     @Scheduled(initialDelay=60000,fixedDelay=21600000) fun periodic(){if(desktop.supervised&&!disabled.exists())checkNow()}
+    /** Shares the lock of every download, so a package is never removed while it is being prepared. */
+    @Scheduled(initialDelay=600000,fixedDelay=86400000) @Synchronized fun tidy() {
+        if(!desktop.supervised)return
+        val removed=UpdateFolders.tidy(desktop.home,setOfNotNull(current,desktop.hostVersion()))
+        if(removed.isNotEmpty())logger.info("예전 업데이트 파일을 정리했습니다: {}",removed.joinToString(", "))
+    }
     fun releases():List<PublishedUpdate> = UpdateReleases.catalog(get(URI("https://api.github.com/repos/$repository/releases?per_page=100"),4*1024*1024),current,desktop.home.resolve("failed-update-version.txt").takeIf {it.exists()}?.readText()?.trim(),rollbackSupported)
     fun releasesFor(version:String,rollback:Boolean=false):List<PublishedUpdate> = UpdateReleases.catalog(get(URI("https://api.github.com/repos/$repository/releases?per_page=100"),4*1024*1024),version,null,rollback)
     @Synchronized fun install(version:String,allowPrerelease:Boolean,allowRollback:Boolean=false):Map<String,Any?> {
         check(desktop.supervised) {"수동 업데이트는 설치 앱에서 지원합니다"}
         val release=UpdateReleases.select(releases(),version,allowPrerelease,allowRollback)
         return prepare(release.version,allowRollback)
+    }
+    /** Local OS owner only. The publisher key is the same embedded key as the release downloader. */
+    @Synchronized internal fun installLocal(dir:Path,version:String):Map<String,Any?> {
+        check(desktop.supervised && !checking && !desktop.stopping)
+        val decision=LocalAdminUpdate.stage(desktop,dir,version,current,key)
+        latest=version
+        message="서명된 로컬 업데이트를 확인했습니다. 안전하게 교체할 수 있을 때 적용합니다."
+        return mapOf("version" to version,"stage" to "WAITING","waitReason" to decision.waitReason)
     }
     @Synchronized fun checkNow():Map<String,Any?> = prepare(null)
     private fun prepare(selectedVersion:String?,allowRollback:Boolean=false):Map<String,Any?> {

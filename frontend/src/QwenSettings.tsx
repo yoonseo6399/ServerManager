@@ -1,6 +1,7 @@
 import {useEffect,useState,useRef} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
+import {useFirstLoad} from './connection';
 type Capability='ALLOWED'|'DENIED'|'UNKNOWN';
 type Runner={id:string;name:string;online:boolean;capability:Capability};
 type Config={runnerId:string|null;model:string;requestTimeoutMinutes?:number;experimentalKvCompression?:boolean};
@@ -17,11 +18,12 @@ export function QwenSettings(){
  const probeTarget=useRef(runnerId);probeTarget.current=runnerId;
  const [probe,setProbe]=useState<Probe|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  async function load(){const result=await api<View>('/admin/qwen');setView(result);setRunnerId(result.config.runnerId??'');setModel(result.config.model);setRequestTimeoutMinutes(result.config.requestTimeoutMinutes??20);setExperimentalKvCompression(result.config.experimentalKvCompression??false);}
- useEffect(()=>{load().catch(e=>setError(e.message));},[]);
+ useFirstLoad(load,setError);
  const runner=view?.runners.find(r=>r.id===runnerId);const ready=!runnerId||!!runner&&runner.online&&runner.capability==='ALLOWED';
  // Saving and unloading change what runs on someone's computer, so they need a fresh passkey check like other admin settings.
  async function run<T>(fn:()=>Promise<T>):Promise<T|undefined>{setBusy(true);setError('');setNotice('');try{try{return await fn();}catch(e){if(!(e instanceof ApiError)||e.status!==428)throw e;await auth.login(true);return await fn();}}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
- async function save(){const result=await run(()=>api<{unloaded:boolean|null}>('/admin/qwen','PUT',{runnerId:runnerId||null,model,requestTimeoutMinutes,experimentalKvCompression}));if(!result)return;await load();setNotice(result.unloaded===true?'저장했습니다. 이전 설정의 로컬 모델은 메모리에서 내렸습니다.':'저장했습니다. 다음 /agent 요청부터 적용됩니다. 개인 기본 모델은 /agent setting에서 선택할 수 있습니다.');}
+ // The form stays locked until the saved settings were read back. A choice made in between would silently jump back.
+ async function save(){const result=await run(async()=>{const saved=await api<{unloaded:boolean|null}>('/admin/qwen','PUT',{runnerId:runnerId||null,model,requestTimeoutMinutes,experimentalKvCompression});await load();return saved;});if(!result)return;setNotice(result.unloaded===true?'저장했습니다. 이전 설정의 로컬 모델은 메모리에서 내렸습니다.':'저장했습니다. 다음 /agent 요청부터 적용됩니다. 개인 기본 모델은 /agent setting에서 선택할 수 있습니다.');}
  async function check(){const target=runnerId;const result=await run(()=>api<Probe>('/admin/qwen/probe','POST',{runnerId:target}));if(result&&probeTarget.current===target)setProbe(result);}
  async function installTurboQuant(){const result=await run(()=>api<TurboQuant>('/admin/qwen/turboquant/install','POST',{runnerId}));if(result){setNotice(result.message);await check();}}
  async function installStrata(){const result=await run(()=>api<Strata>('/admin/qwen/strata/install','POST',{runnerId}));if(result){setNotice(result.message);await check();}}

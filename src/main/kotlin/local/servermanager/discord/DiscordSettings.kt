@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -35,7 +34,7 @@ class DiscordSettingsStore(private val directory:Path) {
         require(!Files.isSymbolicLink(directory)) { "Discord 설정 폴더에 심볼릭 링크를 사용할 수 없습니다" }
         directory.createDirectories(); Files.setPosixFilePermissions(directory,PosixFilePermissions.fromString("rwx------"))
         require(!Files.isSymbolicLink(file) && !Files.isSymbolicLink(keyFile)) { "Discord 설정에 심볼릭 링크를 사용할 수 없습니다" }
-        disk=if(file.exists()) mapper.readValue(file.readText()) else DiscordDisk()
+        disk=mapper.loadOptional(file,"Discord 연동") {DiscordDisk()}
     }
     @Synchronized fun view()=DiscordSettingsView(disk.config,disk.revision,disk.encryptedToken!=null)
     @Synchronized fun token():String?=disk.encryptedToken?.let { encoded ->

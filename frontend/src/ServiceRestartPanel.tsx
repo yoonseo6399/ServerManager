@@ -6,7 +6,7 @@ const key='sm.manager.restart';
 type Pending={bootId:string;at:number};
 function saved():Pending|null {try{const value=JSON.parse(sessionStorage.getItem(key)||'null');return value&&typeof value.bootId==='string'&&Date.now()-value.at<120000?value:null;}catch{return null;}}
 export function ServiceRestartPanel(){
- const auth=useAuth(),[status,setStatus]=useState<Status|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+ const auth=useAuth(),[status,setStatus]=useState<Status|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[pollError,setPollError]=useState(''),[message,setMessage]=useState('');
  const pending=useRef<Pending|null>(saved());
  useEffect(()=>{
   let closed=false,timer:ReturnType<typeof setTimeout>;let polling=false;
@@ -25,7 +25,8 @@ export function ServiceRestartPanel(){
       else {setBusy(true);setMessage('관리 앱 재시작·재연결 확인 중…');}
      }
     } else {const value=await api<Status>('/admin/service-restart');if(!closed&&value.bootId)setStatus(value);}
-   }catch(e){if(!closed){if(pending.current)setMessage('관리웹 연결이 잠시 끊겼습니다. 재연결을 기다립니다…');else setError((e as Error).message);}}
+    if(!closed)setPollError('');
+   }catch(e){if(!closed){if(pending.current)setMessage('관리웹 연결이 잠시 끊겼습니다. 재연결을 기다립니다…');else setPollError((e as Error).message);}}
    finally {polling=false;if(!closed)timer=setTimeout(poll,1500);}
   };poll();return()=>{closed=true;clearTimeout(timer);};
  },[]);
@@ -39,5 +40,5 @@ export function ServiceRestartPanel(){
    const request={bootId:value.bootId,at:Date.now()};pending.current=request;sessionStorage.setItem(key,JSON.stringify(request));setStatus(value);setMessage('재시작을 요청했습니다. 관리웹 재연결을 확인합니다…');
   }catch(e){setError((e as Error).message);setBusy(false);}
  }
- return <section aria-label="관리 앱 재시작"><h2>관리 앱 재시작</h2><p>현재 버전으로 관리웹·봇 제어 프로그램을 다시 실행합니다. 운영체제나 게임 상주 서비스를 재부팅하지 않습니다.</p>{error&&<p role="alert" className="error-banner">{error}</p>}<p role="status">{message||status?.message||'재시작 지원 여부를 확인하고 있습니다.'}</p><button disabled={busy||!status?.supported||!status.canRestart} onClick={restart}>관리 앱 재시작</button></section>;
+ return <section aria-label="관리 앱 재시작"><h2>관리 앱 재시작</h2><p>현재 버전으로 관리웹·봇 제어 프로그램을 다시 실행합니다. 운영체제나 게임 상주 서비스를 재부팅하지 않습니다.</p>{(error||pollError)&&<p role="alert" className="error-banner">{error||pollError}</p>}<p role="status">{message||status?.message||'재시작 지원 여부를 확인하고 있습니다.'}</p><button disabled={busy||!status?.supported||!status.canRestart} onClick={restart}>관리 앱 재시작</button></section>;
 }

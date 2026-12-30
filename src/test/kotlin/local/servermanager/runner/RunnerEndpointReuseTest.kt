@@ -43,8 +43,7 @@ class RunnerEndpointReuseTest {
             assertFalse(log.readText().contains("HOST_UNREACHABLE_WITH_LIVE_GAME"))
         } finally {
             runner?.let {it.destroy();it.waitFor(15,TimeUnit.SECONDS)}
-            HostLifecycle.replaceIfIdle(home) // the host this test caused, identified by PID and start time
-            home.resolve("host-launch-label.txt").takeIf {it.exists()}?.readText()?.let {ProcessBuilder("/bin/launchctl","remove",it).start().waitFor()}
+            TestHosts.remove(home) // the host this test caused, identified by PID and start time
             other.destroy()
         }
     }

@@ -1,12 +1,15 @@
 import {test,expect} from '@playwright/test';
+import {fallback} from '../test-fallback';
 test('initial folder import shows 20 GiB progress without starting Minecraft and refreshes files on completion',async({page})=>{
- let state='STOPPED',progress:any=null,done=false;let imports=0,starts=0;
+ let state='STOPPED',progress:any=null,done=false;let imports=0,starts=0,refused=0;
  await page.route('**/api/**',async route=>{
-  const path=new URL(route.request().url()).pathname;let result:any={};
+  const path=new URL(route.request().url()).pathname;let result:any=fallback(path);
   if(path==='/api/auth/session')result={appVersion:'0.4.0-beta.8',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'csrf',origin:'http://127.0.0.1:8792',publicOrigin:'',setupRequired:false};
   else if(path==='/api/memory')result={maxHeapMb:4096,totalMb:8192,freeMb:4096,reservedMb:1024,startableHeapMb:4096};
   else if(path==='/api/instances')result=[{config:{id:'a',name:'Existing server',loader:'Vanilla',minecraft:'1.21.1',loaderVersion:'1.21.1',port:25565,memoryMb:1024,javaPath:'java',runnerId:'r'},state,pid:null,folderSource:{state:done?'SYNCED':'PENDING',path:'/Users/friend/My server'},folderImport:progress}];
   else if(path==='/api/runners')result=[{id:'r',name:'Friend PC',enabled:true,online:true,allowedInstanceIds:['a']}];
+  // The runner closes the import a moment after the manager has reported it as complete.
+  else if(path==='/api/instances/a/files'&&done&&refused++<1){await route.fulfill({status:409,json:{message:'최초 폴더 가져오기를 완료하세요'}});return;}
   else if(path==='/api/instances/a/files')result=done?[{name:'world',path:'world',directory:true,size:0}]:[];
   else if(path==='/api/instances/a/import-folder'){
    expect(route.request().headers()['x-csrf-token']).toBe('csrf');imports++;state='IMPORTING';progress={phase:'UPLOADING',files:800,bytes:12*1024**3,totalFiles:1200,totalBytes:20*1024**3,message:''};
@@ -30,7 +33,7 @@ test('initial folder import shows 20 GiB progress without starting Minecraft and
 test('regular transfer progress stays visible on console with direction percent and failure',async({page})=>{
  let value:any={phase:'UPLOADING',files:500,bytes:12*1024**3,totalFiles:1000,totalBytes:20*1024**3,direction:'TO_RUNNER',message:'변경된 파일만 다운로드합니다'};
  await page.route('**/api/**',async route=>{
-  const path=new URL(route.request().url()).pathname;let result:any={};
+  const path=new URL(route.request().url()).pathname;let result:any=fallback(path);
   if(path==='/api/auth/session')result={user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'csrf',origin:'http://127.0.0.1:8792',publicOrigin:'',setupRequired:false};
   else if(path==='/api/memory')result={maxHeapMb:4096,totalMb:8192,freeMb:4096,reservedMb:1024,startableHeapMb:4096};
   else if(path==='/api/instances')result=[{config:{id:'a',name:'Transfer fixture',loader:'Vanilla',minecraft:'1.21.1',loaderVersion:'1.21.1',port:25565,memoryMb:1024,javaPath:'java',runnerId:'r'},state:'TRANSFERRING',pid:null,fileTransfer:value}];
@@ -51,7 +54,7 @@ test('regular transfer progress stays visible on console with direction percent 
 test('transfer completion survives polling, spacious cards fit mobile and reduced motion disables animation',async({page})=>{
  let phase='UPLOADING',state='SYNCING';let reads=0;
  await page.route('**/api/**',async route=>{
-  const path=new URL(route.request().url()).pathname;let result:any={};
+  const path=new URL(route.request().url()).pathname;let result:any=fallback(path);
   if(path==='/api/auth/session')result={user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'csrf',origin:'http://127.0.0.1:8792',publicOrigin:'',setupRequired:false};
   else if(path==='/api/memory')result={maxHeapMb:4096,totalMb:8192,freeMb:4096,reservedMb:1024,startableHeapMb:4096};
   else if(path==='/api/instances'){
@@ -70,7 +73,7 @@ test('transfer completion survives polling, spacious cards fit mobile and reduce
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
  await page.screenshot({path:'../build/ui-transfer-mobile.png',fullPage:true});
  await page.getByRole('button',{name:'파일 관리자',exact:true}).click();
- await expect(page.getByText('서버 실행·파일 작업 중에는 파일을 변경할 수 없습니다.',{exact:true})).toHaveCount(1);
+ await expect(page.getByText('실행기 연결 또는 파일 복구 상태를 확인하세요.',{exact:true})).toHaveCount(1);
  await expect(page.getByRole('progressbar')).toHaveCount(1);
  // Bytes may reach 100% before validation/commit. Keep the busy state until COMPLETE.
  phase='VERIFYING';await expect(status).toContainText('검증·반영 중');await expect(status).toHaveAttribute('aria-busy','true');

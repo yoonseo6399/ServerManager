@@ -134,6 +134,17 @@ class ServerManagerTest {
             assertEquals(0L,manager.capacity(id).committedHeapMb)
         } finally { process.destroyForcibly();process.waitFor();manager.runtime(id).process=null }
     }
+    @Test fun `the list stays readable while servers are created and deleted`() {
+        val kept=instance();val archive=manager.root.resolve("deleted-instances");val done=java.util.concurrent.atomic.AtomicBoolean()
+        val failures=java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        val readers=List(3) {kotlin.concurrent.thread {while(!done.get())runCatching {check(manager.list().any {(it["config"] as Instance).id==kept})}.onFailure(failures::add)}}
+        val deleted=mutableListOf<String>()
+        try {repeat(60) {val id=instance(31002);manager.deleteInstance(id);deleted+=id}} finally {
+            done.set(true);readers.forEach {it.join()}
+            archive.listDirectoryEntries().filter {folder->deleted.any {folder.name.startsWith(it)}}.forEach {it.toFile().deleteRecursively()}
+        }
+        assertEquals(emptyList(),failures.map {it.toString()}.distinct())
+    }
     @Test fun `instance deletion archives data and rejects in-flight work`() {
         val id=instance(31007)
         manager.write(id,"world/example.dat","world data".toByteArray())

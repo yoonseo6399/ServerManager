@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -24,7 +23,7 @@ class DiscordMusicChannelStore(private val directory:Path) {
         require(!Files.isSymbolicLink(directory) && !Files.isSymbolicLink(path)) { "음악 채널 설정에 심볼릭 링크를 사용할 수 없습니다." }
         directory.createDirectories()
         Files.setPosixFilePermissions(directory,PosixFilePermissions.fromString("rwx------"))
-        records=if(Files.exists(path,NOFOLLOW_LINKS)) mapper.readValue(path.readText()) else mutableMapOf()
+        records=mapper.loadOptional(path,"Discord 음악 채널 등록") {mutableMapOf()}
         records.forEach { (key,record) -> require(key==record.guildId); validate(record) }
     }
 

@@ -1,8 +1,9 @@
 import {test,expect} from '@playwright/test';
+import {fallback} from '../test-fallback';
 test('console wraps chat with say, strips command slash and sends each submission once',async({page})=>{
  const commands:string[]=[];let fail=false;let release:(()=>void)|undefined;
  await page.route('**/api/**',async route=>{
-  const path=new URL(route.request().url()).pathname;let result:any={};
+  const path=new URL(route.request().url()).pathname;let result:any=fallback(path);
   if(path==='/api/auth/session')result={appVersion:'0.4.0',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'test',origin:'http://127.0.0.1:8792',publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')result=[{config:{id:'test',name:'Chat',loader:'NeoForge',minecraft:'1.21.1',loaderVersion:'21.1.252',port:25565,memoryMb:512,javaPath:'/java'},state:'RUNNING',pid:123,directory:'/test',resources:null}];
   else if(path.endsWith('/event-page'))result={events:[],hasOlder:false};
@@ -22,7 +23,7 @@ test('console wraps chat with say, strips command slash and sends each submissio
 test('auto restart settings save independently while the server runs and expose cancel',async({page})=>{
  let policy={enabled:false,includeManual:false};let canceled=false;
  await page.route('**/api/**',async route=>{
-  const path=new URL(route.request().url()).pathname;let result:any={};
+  const path=new URL(route.request().url()).pathname;let result:any=fallback(path);
   if(path==='/api/auth/session')result={appVersion:'0.4.0',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'test',origin:'http://127.0.0.1:8792',publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')result=[{config:{id:'test',name:'Restart',loader:'NeoForge',minecraft:'1.21.1',loaderVersion:'21.1.252',port:25565,memoryMb:512,javaPath:'/java'},state:'RUNNING',pid:123,directory:'/test',resources:null,autoRestart:{config:policy,status:policy.enabled?(canceled?'PAUSED':'COUNTDOWN'):'OFF',remainingSeconds:policy.enabled&&!canceled?15:null,attempts:0,message:null}}];
   else if(path==='/api/memory')result={totalMb:16384,freeMb:8192,reservedMb:2048,maxHeapMb:14336,committedHeapMb:512,startableHeapMb:13824};

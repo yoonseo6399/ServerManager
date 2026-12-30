@@ -1,8 +1,9 @@
 import {test,expect,type Page} from '@playwright/test';
+import {fallback} from '../test-fallback';
 async function fixture(page:Page,{unknown=false,failChunk=false,member=false}={}){
  let received=0,failed=false,cancelled=false;const requests:{offset:number;bytes:number;type:string}[]=[],imports:any[]=[];
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),p=url.pathname,m=route.request().method();let body:any={};
+  const url=new URL(route.request().url()),p=url.pathname,m=route.request().method();let body:any=fallback(p);
   if(p==='/api/auth/session')body={appVersion:'test',user:{id:'owner',name:'Owner',owner:!member,permissions:{}},csrf:'csrf-test',origin:url.origin,setupRequired:false};
   else if(p==='/api/instances'||p==='/api/runners')body=[];
   else if(p==='/api/memory')body={totalMb:24576,freeMb:15000,reservedMb:2000,maxHeapMb:22576,startableHeapMb:22576};

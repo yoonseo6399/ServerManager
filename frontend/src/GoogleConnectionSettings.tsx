@@ -1,10 +1,11 @@
-import {useEffect,useState} from 'react';
+import {useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
+import {useFirstLoad} from './connection';
 export function GoogleConnectionSettings(){
  const auth=useAuth();const [view,setView]=useState<{connected:boolean;configured:boolean}|null>(null),[client,setClient]=useState(''),[secret,setSecret]=useState(''),[redirect,setRedirect]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[query,setQuery]=useState(''),[results,setResults]=useState<{id:string;snippet?:string;payload?:{headers?:{name:string;value:string}[]}}[]>([]),[mail,setMail]=useState(''),[events,setEvents]=useState<{id:string;summary?:string;start?:{dateTime?:string;date?:string}}[]>([]);
  async function load(){setView(await api('/google/connection'));if(auth.session?.user?.owner){const v=await api<{clientId:string;redirectUri:string}>('/admin/google-client');setClient(v.clientId||'');setRedirect(v.redirectUri);}}
- useEffect(()=>{load().catch(e=>setError(e.message));},[]);
+ useFirstLoad(load,setError);
  async function action(fn:()=>Promise<unknown>){setBusy(true);setError('');try{try{await fn();}catch(e){if(!(e instanceof ApiError)||e.status!==428)throw e;await auth.login(true);await fn();}await load();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function search(){await action(async()=>{const data=await api<{messages?:{id:string}[]}>('/google/gmail/search','POST',{query});const messages=await Promise.all((data.messages||[]).map(m=>api<{id:string;snippet:string;payload:{headers:{name:string;value:string}[]}}>('/google/gmail/'+encodeURIComponent(m.id))));setResults(messages);});}
  async function read(id:string){await action(async()=>{const data=await api<{snippet:string;payload:unknown}>('/google/gmail/'+encodeURIComponent(id));const parts:string[]=[];function collect(node:unknown){if(!node||typeof node!=='object')return;const p=node as {mimeType?:string;body?:{data?:string};parts?:unknown[]};if(p.mimeType==='text/plain'&&p.body?.data){try{const bytes=Uint8Array.from(atob(p.body.data.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));parts.push(new TextDecoder().decode(bytes).slice(0,24000));}catch{}}p.parts?.forEach(collect);}collect(data.payload);setMail(parts.join('\n').slice(0,48000)||data.snippet||'텍스트 본문이 없습니다.');});}

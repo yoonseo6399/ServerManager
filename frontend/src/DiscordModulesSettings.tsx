@@ -1,6 +1,7 @@
-import {useEffect,useState} from 'react';
+import {useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
+import {useFirstLoad} from './connection';
 import {SaveBar} from './SaveBar';
 type Module={id:string;label:string;enabled:boolean};
 type View={revision:number;warning:string;modules:Module[]};
@@ -9,7 +10,7 @@ export function DiscordModulesSettings(){
  const auth=useAuth();const [view,setView]=useState<View|null>(null),[draft,setDraft]=useState<Module[]>([]);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  async function load(){const v=await api<View>('/admin/discord/modules');setView(v);setDraft(v.modules);}
- useEffect(()=>{load().catch(e=>setError(e.message));},[]);
+ useFirstLoad(load,setError);
  const dirty=!!view&&JSON.stringify(draft)!==JSON.stringify(view.modules);
  async function save(){if(!view)return;setBusy(true);setError('');setNotice('');try{
   const submit=()=>api<View>('/admin/discord/modules','PUT',{revision:view.revision,disabled:draft.filter(m=>!m.enabled).map(m=>m.id)});

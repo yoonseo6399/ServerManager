@@ -378,8 +378,8 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
         catch(_:Exception){false} finally {tunnel.readyReplies.remove(instanceId,future)}
     }
     private fun acceptSecure(server:ServerSocket) {
-        while(!closed && !server.isClosed) {
-            val socket=runCatching {server.accept()}.getOrNull() ?: break
+        while(true) {
+            val socket=server.nextConnection {!closed} ?: break
             if(!admit(socket))continue
             io.submit {
                 val ip=socket.inetAddress
@@ -440,8 +440,8 @@ class DirectRelayHub(private val relayId:String,secret:ByteArray,private val clo
         }
     }
     private fun acceptGame(server:ServerSocket) {
-        while(!closed && !server.isClosed) {
-            val player=runCatching {server.accept()}.getOrNull() ?: break
+        while(true) {
+            val player=server.nextConnection {!closed} ?: break
             if(!admit(player))continue
             io.submit {
                 val ip=player.inetAddress

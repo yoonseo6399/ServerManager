@@ -2,7 +2,6 @@ package local.servermanager
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.http.*
@@ -18,7 +17,7 @@ class MainAgentSettings(private val directory:Path) {
     private val store=AgentApiKeyStore(directory.resolve("openai"),"OpenAI")
     private val file=directory.resolve("main-agent.json")
     fun key()=System.getenv("OPENAI_API_KEY")?.takeIf {it.isNotBlank()} ?: store.read()
-    fun config():MainAgentConfig=(if(file.exists())mapper.readValue<MainAgentConfig>(file.readText()) else MainAgentConfig()).also {validate(it)}
+    fun config():MainAgentConfig=mapper.loadOptional(file,"메인 에이전트 모델") {MainAgentConfig()}.also {validate(it)}
     private fun pool()=GeminiKeyPoolStore(directory,{System.getenv("GEMINI_API_KEY")?.takeIf {it.isNotBlank()} ?: AgentApiKeyStore(directory).read()})
     fun credentials(c:MainAgentConfig)=pool().credentials().filter { when {
         c.credentialRef=="pool:*" -> true

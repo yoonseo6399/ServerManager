@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import org.springframework.stereotype.Service
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.web.bind.annotation.*
@@ -60,14 +59,13 @@ class PowerSaving(private val manager:ServerManager) {
     }}
     init {manager.attachPowerStatus {id->status(id)}}
     private fun policy(id:String)=policies.computeIfAbsent(id) {
-        val file=manager.root.resolve(id).resolve("power-saving.json")
-        if(file.exists())mapper.readValue<PowerPolicy>(file.readText()).also {require(it.minutes in 30..60)} else PowerPolicy()
+        val damaged={manager.runtime(id).event("error","무인 절전 설정 파일이 손상되어 무인 절전을 꺼 두었습니다. 설정을 다시 저장하세요")}
+        mapper.readSaved<PowerPolicy>(manager.root.resolve(id).resolve("power-saving.json"),damaged)?.also {if(it.minutes !in 30..60)damaged()}?.takeIf {it.minutes in 30..60} ?: PowerPolicy()
     }
     fun status(id:String):PowerStatus {
         val r=manager.runtime(id);val config=policy(id)
         val stop=lastStops.computeIfAbsent(id){
-            val file=manager.root.resolve(id).resolve("power-saving-last-stop.json")
-            if(file.exists())mapper.readValue<PowerStopRecord>(file.readText()) else PowerStopRecord()
+            mapper.readSaved<PowerStopRecord>(manager.root.resolve(id).resolve("power-saving-last-stop.json")) {} ?: PowerStopRecord()
         }
         val result=timers.computeIfAbsent(id){EmptyPlayerTimer().also {it.reset(if(config.enabled)"WAITING" else "OFF")}}.snapshot(config,stop.reason.ifBlank {null})
         return if(r.idleCheckPending)result.copy(status="VERIFYING",remainingSeconds=null) else result
@@ -86,19 +84,19 @@ class PowerSaving(private val manager:ServerManager) {
     @Scheduled(fixedDelay=2000) fun tick() {
         val views=manager.list();val ids=views.map {(it["config"] as Instance).id}.toSet()
         timers.keys.removeIf {it !in ids};policies.keys.removeIf {it !in ids};lastStops.keys.removeIf {it !in ids}
-        views.forEach {view->
+        views.forEach {view->runCatching {
             val instance=view["config"] as Instance;val id=instance.id;val r=manager.runtime(id)
             val timer=timers.computeIfAbsent(id){EmptyPlayerTimer()};val config=policy(id)
             val identity="${view["pid"]}:${view["activityVersion"]}:${instance.runnerId}"
             val due=timer.observe(config,view["state"].toString(),view["diagnosticActive"]==true,identity,view["players"] as? PlayerSample,Instant.now(),System.nanoTime()/1_000_000)
-            if(r.idleCheckPending) {manager.expireIdleCheck(id);return@forEach}
+            if(r.idleCheckPending) {manager.expireIdleCheck(id);return@runCatching}
             if(due && checks.add(id))executor.submit {
                 try {
                     if(policy(id)==config && manager.stopIfEmpty(id,view["activityVersion"] as Long))timer.reset("STOP_REQUESTED")
                     else timer.reset("VERIFY_FAILED")
                 } catch(_:Exception){timer.reset("VERIFY_FAILED")} finally {checks.remove(id)}
             }
-        }
+        }}
     }
     @PreDestroy fun close(){subscription.close();executor.shutdownNow()}
 }

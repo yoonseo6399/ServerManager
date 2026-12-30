@@ -26,13 +26,14 @@ class FileUploadsTest {
  private val mapper=jacksonObjectMapper()
  private val tokens=mutableListOf<String>()
  private var hook:(WorkspaceRequest)->Unit={}
+ @Volatile private var online=true
  @BeforeEach fun setup(){
   accounts=AuthStore(temp.resolve("auth"));owner=accounts.accounts().single().id
   id=(manager.create(CreateRequest("Upload fixture","21.1.219",loader="NeoForge"))["config"] as Instance).id
   manager.instance(id).runnerId="runner";base=temp.resolve("runner/server").createDirectories();workspace=RunnerWorkspace(base,temp.resolve("history")){}
   val proxy=Proxy.newProxyInstance(RemoteController::class.java.classLoader,arrayOf(RemoteController::class.java)){_,method,args->when(method.name){
    "workspace"->{val req=args!![1] as WorkspaceRequest;hook(req);mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(workspace.execute(req))}
-   "supportsLiveFiles","supportsWorkspace"->true
+   "supportsLiveFiles","supportsWorkspace","online"->online
    else->null
   }} as RemoteController
   manager.attachRemoteController(proxy);uploads=FileUploads(manager,RemoteFiles(manager),accounts)
@@ -127,5 +128,51 @@ class FileUploadsTest {
   assertFailsWith<IllegalArgumentException>{uploads.create(owner,id,req.copy(filename="c.js",size=0))}
   assertFailsWith<IllegalArgumentException>{uploads.create(owner,id,req.copy(folderGroup=group.copy(id=UUID.randomUUID().toString(),name="../bad")))}
  }
-
+ @Test fun `an upload whose runner goes away is sent again from the start when the runner is back`() {
+  base.resolve("mods").createDirectories();base.resolve("mods/mod.jar").writeText("ORIGINAL");val content=ByteArray(200_000){(it%251).toByte()};var pieces=0
+  hook={if(it.op=="WRITE_CHUNK"&&++pieces==2){online=false;workspace.dropUploads();throw RunnerUnavailable("실행기가 연결 해제됐습니다. 파일을 다시 확인하세요")}}
+  val s=create(content);uploads.complete(owner,id,s.token);val waiting=await(s.token,"QUEUED")
+  assertTrue(waiting.message.contains("실행기 연결을 기다리는 중"),waiting.message);assertEquals(0L,waiting.transferred);assertTrue(waiting.cancellable)
+  val next=create("NEXT".toByteArray(),"next.jar");uploads.complete(owner,id,next.token);await(next.token,"QUEUED")
+  uploads.resume();assertEquals("QUEUED",uploads.status(owner,id,s.token).phase);assertEquals("ORIGINAL",base.resolve("mods/mod.jar").readText())
+  online=true;uploads.resume();await(s.token,"COMPLETE");await(next.token,"COMPLETE")
+  assertContentEquals(content,base.resolve("mods/mod.jar").readBytes());assertEquals("NEXT",base.resolve("mods/next.jar").readText())
+  for(token in listOf(s.token,next.token))assertFalse(manager.root.resolve("file-uploads/$token/content.part").exists())
+  assertEquals(listOf("ORIGINAL"),temp.resolve("history").listDirectoryEntries().map {it.readText()})
+ }
+ @Test fun `waiting for the runner can be cancelled and ends after a quarter of an hour`() {
+  online=false;fun part(s:FileUploadStatus)=manager.root.resolve("file-uploads/${s.token}/content.part")
+  val first=create("FIRST".toByteArray(),"first.jar");val second=create("SECOND".toByteArray(),"second.jar")
+  for(s in listOf(first,second)){uploads.complete(owner,id,s.token);await(s.token,"QUEUED");assertTrue(part(s).exists())}
+  assertEquals("CANCELLED",uploads.cancel(owner,id,first.token).phase);assertFalse(part(first).exists())
+  uploads.resume(System.nanoTime()+TimeUnit.MINUTES.toNanos(14));assertEquals("QUEUED",uploads.status(owner,id,second.token).phase)
+  uploads.resume(System.nanoTime()+TimeUnit.MINUTES.toNanos(16));val failed=uploads.status(owner,id,second.token)
+  assertEquals("FAILED",failed.phase);assertTrue(failed.message.contains("15분"),failed.message);assertFalse(part(second).exists())
+  online=true;uploads.resume();val last=create("LAST".toByteArray(),"last.jar");uploads.complete(owner,id,last.token);await(last.token,"COMPLETE")
+  assertEquals(listOf("last.jar"),base.resolve("mods").listDirectoryEntries().map {it.name})
+ }
+ @Test fun `a runner that looks connected but takes nothing is not asked in a tight loop`() {
+  var attempts=0;hook={if(it.op=="WRITE_BEGIN"){attempts++;throw RunnerUnavailable("실행기 연결을 확인하세요")}}
+  val s=create("NEW".toByteArray());uploads.complete(owner,id,s.token);await(s.token,"QUEUED");Thread.sleep(300);assertEquals(1,attempts)
+  uploads.resume();val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);while(attempts<2)assertTrue(System.nanoTime()<end);await(s.token,"QUEUED");Thread.sleep(300);assertEquals(2,attempts)
+  hook={};uploads.resume();await(s.token,"COMPLETE");assertEquals("NEW",base.resolve("mods/mod.jar").readText())
+ }
+ @Test fun `a connection lost while the file is being applied is reported and never sent again`() {
+  var commits=0;hook={if(it.op=="WRITE_COMMIT"){commits++;throw RunnerUnavailable("실행기가 연결 해제됐습니다. 파일을 다시 확인하세요")}}
+  val s=create("NEW".toByteArray());uploads.complete(owner,id,s.token);val failed=await(s.token,"FAILED")
+  assertTrue(failed.message.contains("반영 결과를 확인하지 못했습니다"),failed.message);uploads.resume();assertEquals("FAILED",uploads.status(owner,id,s.token).phase);assertEquals(1,commits)
+ }
+ @Test fun `an upload whose status cannot be saved still finishes and lets the next one start`() {
+  val s=create("NEW".toByteArray());val folder=manager.root.resolve("file-uploads/${s.token}")
+  // A folder in place of the record: writing it fails the way a full disk does, for this upload only.
+  folder.resolve("status.json").deleteExisting();folder.resolve("status.json").createDirectory().resolve("in-the-way").writeText("")
+  uploads.complete(owner,id,s.token);await(s.token,"COMPLETE");assertEquals("NEW",base.resolve("mods/mod.jar").readText())
+  val next=create("NEXT".toByteArray(),"next.jar");uploads.complete(owner,id,next.token);await(next.token,"COMPLETE");assertEquals("NEXT",base.resolve("mods/next.jar").readText())
+ }
+ @Test fun `an upload folder whose record is damaged is cleared at the start and the others stay`() {
+  val kept=create("NEW".toByteArray());val damaged=create(ByteArray(5000));uploads.close()
+  val folder=manager.root.resolve("file-uploads/${damaged.token}");folder.resolve("status.json").writeText("")
+  uploads=FileUploads(manager,RemoteFiles(manager),accounts)
+  assertFalse(folder.exists(),"nobody can see, continue or remove this upload any more");assertEquals("FAILED",uploads.status(owner,id,kept.token).phase)
+ }
 }

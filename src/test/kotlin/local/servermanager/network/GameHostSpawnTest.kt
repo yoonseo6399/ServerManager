@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.*
 import kotlin.test.*
 
@@ -16,18 +17,53 @@ class GameHostSpawnTest {
         val windows=System.getProperty("os.name").startsWith("Windows")
         val java=Path.of(System.getProperty("java.home"),"bin",if(windows)"java.exe" else "java").toString()
         val home=Files.createTempDirectory("spawn-home")
-        assertTrue(GameHostMain.spawnDetached(home,java,jar.toString(),windows),"host did not start")
-        val endpoint=GameHostClient.readEndpoint(home)!!
         try {
+            assertTrue(GameHostMain.spawnDetached(home,java,jar.toString(),windows),"host did not start")
+            val endpoint=GameHostClient.readEndpoint(home)!!
             assertNotEquals(ProcessHandle.current().pid(),endpoint.pid)
             val client=GameHostClient.connect(home,"spawn-test",retryMillis=10000)
             assertEquals(endpoint.protocol,client.hostProtocol);client.close()
             assertTrue(ProcessHandle.of(endpoint.pid).map {it.isAlive}.orElse(false))
             assertTrue(HostLifecycle.preflight(home).ok)
-        } finally {
             assertNull(HostLifecycle.replaceIfIdle(home),"idle real host must be replaceable")
+            assertFalse(ProcessHandle.of(endpoint.pid).map {it.isAlive}.orElse(false))
+            assertFalse(TestHosts.launched(home))
+        } finally {TestHosts.remove(home)}
+    }
+    @Test fun `the command of the runner installer ends an idle host and refuses while a game runs`() {
+        val jar=Path.of("build/libs/server-manager-${Path.of("VERSION").readText().trim()}.jar").toAbsolutePath()
+        val windows=System.getProperty("os.name").startsWith("Windows")
+        val java=Path.of(System.getProperty("java.home"),"bin",if(windows)"java.exe" else "java").toString()
+        val home=Files.createTempDirectory("installer-host");val game=Files.createTempDirectory("installer-game")
+        fun end():Pair<Int,String> {
+            val process=ProcessBuilder(java,"-jar",jar.toString(),"--end-idle-game-host","--host-home=$home").start()
+            val said=process.inputStream.bufferedReader().readText().trim();return process.waitFor() to said
         }
-        assertFalse(ProcessHandle.of(endpoint.pid).map {it.isAlive}.orElse(false))
+        try {
+            assertEquals(0 to "",end(),"no host, nothing to do")
+            assertTrue(GameHostMain.spawnDetached(home,java,jar.toString(),windows),"host did not start")
+            val host=ProcessHandle.of(GameHostClient.readEndpoint(home)!!.pid).orElseThrow()
+            GameHostClient.connect(home,"runner",retryMillis=10000).use {client->
+                val process=client.start("srv",listOf(java,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString()),game,System.getenv()).process
+                client.close();assertEquals(4 to "GAME_RUNNING",end());assertTrue(host.isAlive && ProcessHandle.of(process.pid()).orElseThrow().isAlive)
+                ProcessHandle.of(process.pid()).orElseThrow().let {it.destroy();it.onExit().get(20,TimeUnit.SECONDS)}
+            }
+            // The number of the ended host may belong to any other program by the time of the installation.
+            val endpoint=GameHostClient.readEndpoint(home)!!
+            assertEquals(0 to "",end());assertFalse(host.isAlive);assertFalse(TestHosts.launched(home));assertNull(GameHostClient.readEndpoint(home))
+            (home/"host/endpoint.json").writeText(com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().writeValueAsString(endpoint.copy(pid=ProcessHandle.current().pid(),startMillis=endpoint.startMillis-1000)))
+            assertEquals(0 to "",end())
+        } finally {TestHosts.remove(home)}
+    }
+    @Test fun `mac host that cannot start leaves no launchd job that is restarted for ever`() {
+        assumeTrue(TestHosts.mac)
+        val home=Files.createTempDirectory("spawn-failure")
+        val java=Path.of(System.getProperty("java.home"),"bin","java").toString()
+        try {
+            assertFalse(GameHostMain.spawnDetached(home,java,home.resolve("missing.jar").toString(),false,waitMillis=1500))
+            assertTrue(home.resolve("host.log").readText().contains("missing.jar"),"launchd has really tried to start it")
+            assertFalse(TestHosts.launched(home))
+        } finally {TestHosts.remove(home)}
     }
     @Test fun `mac launchd controller job exits while independently submitted host survives`() {
         assumeTrue(System.getProperty("os.name").startsWith("Mac"))
@@ -48,10 +84,11 @@ class GameHostSpawnTest {
             GameHostClient.connect(home,"after-controller-exit",retryMillis=1000).close()
             assertEquals(jar.toString(),GameHostMain.resolveJarLocation("jar:nested:"+jar.toString()+"/!BOOT-INF/classes/!/"))
             println("MAC-LAUNCHD-PROOF hostPid=${endpoint.pid} controllerJobRemoved=$label")
+            assertNull(HostLifecycle.replaceIfIdle(home))
+            assertFalse(TestHosts.launched(home))
         } finally {
             ProcessBuilder("/bin/launchctl","remove",label).start().waitFor()
-            assertNull(HostLifecycle.replaceIfIdle(home))
-            home.resolve("host-launch-label.txt").takeIf {it.exists()}?.readText()?.let {ProcessBuilder("/bin/launchctl","remove",it).start().waitFor()}
+            TestHosts.remove(home)
         }
     }
 

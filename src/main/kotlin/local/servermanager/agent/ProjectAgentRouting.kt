@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import java.nio.file.Path
 import java.time.Instant
 import kotlin.io.path.*
@@ -13,7 +12,7 @@ enum class AgentAddressee { AGENT,HUMAN,UNCERTAIN }
 /** Recent private-channel participants, separate from model memory; identities never grant execution permission. */
 class ProjectAgentRouting(private val directory:Path,private val clock:()->Long={Instant.now().toEpochMilli()}) {
     private val mapper=jacksonObjectMapper();private val file=directory.resolve("project-agent-audience.json")
-    private var channels:Map<String,List<AgentConversationMessage>> = if(file.exists())mapper.readValue(file.readText())else emptyMap()
+    private var channels:Map<String,List<AgentConversationMessage>> = mapper.loadOptional(file,"프로젝트 에이전트 대화 참여자") {emptyMap()}
     @Synchronized fun audience(channel:String):AgentAudience {
         val recent=channels[channel].orEmpty().filter {clock()-it.at in 0..900_000}
         return AgentAudience(recent,recent.filter {!it.bot}.map {it.author}.toSet())

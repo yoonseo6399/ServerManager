@@ -11,6 +11,7 @@ class RemoteFiles(private val manager:ServerManager) {
     fun remote(id:String)=manager.instance(id).runnerId!=null
     fun filesRemote(id:String)=manager.instance(id).runnerId!=null
     fun available(id:String)=manager.liveFilesAvailable(id)
+    fun ready(id:String)=manager.remoteFilesReady(id)
     private fun call(id:String,op:String,path:String="",offset:Long=0,data:String?=null,revision:String?=null,uploadId:String?=null,to:String="")=
         manager.remoteWorkspace(id,WorkspaceRequest(op,manager.instance(id).copy(),path,to,offset,data,revision,uploadId))
     fun mods(id:String):ModInventorySnapshot {

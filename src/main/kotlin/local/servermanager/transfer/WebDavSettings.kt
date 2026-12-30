@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -36,7 +35,7 @@ class WebDavSettings(manager:ServerManager) {
     init {
         require(!Files.isSymbolicLink(directory) && !Files.isSymbolicLink(file) && !Files.isSymbolicLink(keyFile))
         directory.createDirectories();Files.setPosixFilePermissions(directory,PosixFilePermissions.fromString("rwx------"))
-        disk=if(file.exists()) mapper.readValue(file.readText()) else WebDavDisk()
+        disk=mapper.loadOptional(file,"클라우드 복사(WebDAV)") {WebDavDisk()}
     }
     @Synchronized fun view()=WebDavView(disk.config,disk.revision,disk.encryptedPassword!=null)
     @Synchronized fun credentials():Pair<WebDavConfig,String>? {

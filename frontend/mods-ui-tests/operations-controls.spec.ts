@@ -1,4 +1,5 @@
 import {test,expect,Page} from '@playwright/test';
+import {fallback} from '../test-fallback';
 async function fixture(page:Page,state='RUNNING',owner=true){
  let crash=false,edited='',toggles:any[]=[];
  const lines=[
@@ -12,7 +13,7 @@ async function fixture(page:Page,state='RUNNING',owner=true){
   '[Info] [23:11:36] [LongLogger]: '+ 'long '.repeat(400)
  ];
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();let body:any={};
+  const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();let body:any=fallback(path);
   if(path==='/api/auth/session')body={appVersion:'fixture',user:{id:'user',name:'User',owner,permissions:{test:owner?'ADMIN':'READ'}},csrf:'fixture',origin:url.origin,setupRequired:false};
   else if(path==='/api/instances')body=[{config:{id:'test',name:'원격 서버',loader:'Fabric',loaderVersion:'0.16.14',minecraft:'1.21.1',port:25565,memoryMb:512,runnerId:'runner',fileSyncEnabled:true},state,pid:42,liveFiles:true,backgroundSync:true}];
   else if(path==='/api/runners')body=[{id:'runner',name:'Runner',online:true,allowedInstanceIds:['test']}];

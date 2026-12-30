@@ -1,8 +1,9 @@
 import {test,expect,type Page} from '@playwright/test';
+import {fallback} from '../test-fallback';
 const row=(id:string)=>({config:{id,name:'서버 '+id,loader:'Vanilla',minecraft:'1.21.1',loaderVersion:'1.21.1',port:25565,memoryMb:2048,javaPath:'java',runnerId:null},state:'STOPPED',pid:null,directory:'/fixture/'+id,eulaAccepted:true,resources:null});
 async function fixture(page:Page,open=true){
  await page.route('**/api/**',async route=>{const u=new URL(route.request().url()),p=u.pathname;
-  let body:unknown={};
+  let body:unknown=fallback(p);
   if(p==='/api/auth/session')body={appVersion:'test',user:{id:'owner',name:'소유자',owner:true,permissions:{}},csrf:'test',origin:'http://127.0.0.1:5187',setupRequired:false};
   else if(p==='/api/instances')body=[row('A'),row('B')];
   else if(p==='/api/memory')body={totalMb:16384,freeMb:8192,reservedMb:2048,maxHeapMb:8192,startableHeapMb:8192};
@@ -176,9 +177,17 @@ test('text decoding rejection offers original download and retry',async({page})=
 });
 
 test('partial upload reports exact completed count',async({page})=>{
- await files(page);let count=0;await page.route('**/upload?*',r=>{count++;return r.fulfill(count===1?{body:''}:{status:500,json:{message:'disk full'}});});
+ await files(page);
+ // The first file arrives completely, the manager refuses the second one.
+ const status=(phase:string,received:number)=>({token:'one',instanceId:'A',filename:'one.txt',path:'',size:1,clientId:'tab',phase,received,transferred:received,message:'',chunkSize:1048576,cancellable:phase==='RECEIVING',revision:received+(phase==='COMPLETE'?2:1)});
+ await page.route('**/api/instances/A/file-uploads**',async r=>{
+  const step=new URL(r.request().url()).pathname.split('/file-uploads')[1];
+  if(!step&&r.request().method()==='GET')return r.fulfill({json:[]});
+  if(!step&&r.request().postDataJSON().filename!=='one.txt')return r.fulfill({status:400,json:{message:'디스크 공간이 부족합니다'}});
+  return r.fulfill({json:!step?status('RECEIVING',0):step.endsWith('/content')?status('RECEIVING',1):status('COMPLETE',1)});
+ });
  await page.getByLabel('업로드할 파일').setInputFiles([{name:'one.txt',mimeType:'text/plain',buffer:Buffer.from('1')},{name:'two.txt',mimeType:'text/plain',buffer:Buffer.from('2')}]);
- await expect(page.getByRole('alert')).toContainText('1/2개 업로드 완료');await expect(page.getByRole('button',{name:'업로드',exact:true})).toBeEnabled();
+ await expect(page.getByRole('alert').filter({hasText:'업로드 완료'})).toContainText('1/2개 업로드 완료. two.txt: 디스크 공간이 부족합니다');await expect(page.getByRole('button',{name:'업로드',exact:true})).toBeEnabled();
 });
 
 test('desktop and mobile edit layout evidence',async({page})=>{

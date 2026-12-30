@@ -1,11 +1,12 @@
 import {test,expect} from '@playwright/test';
+import {fallback} from '../test-fallback';
 
 const mod=(n:number)=>({filename:`mod-${n}.jar`,enabled:true,size:100,sha256:'a'.repeat(64),warning:null,source:{projectId:`p${n}`,slug:`mod-${n}`,title:`Mod ${n}`,description:'',iconUrl:null,versionNumber:'1.0',environment:'client_and_server',clientOnly:false,dependencies:[]}});
 
 test('running server shows the mod list read-only and the list loads on its own without a button',async({page})=>{
  let refreshes=0,listed=false;
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),path=url.pathname;let body:any={};
+  const url=new URL(route.request().url()),path=url.pathname;let body:any=fallback(path);
   if(path==='/api/auth/session')body={appVersion:'0.4.12',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'fixture',origin:url.origin,publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')body=[{config:{id:'test',name:'실행 중',loader:'Fabric',minecraft:'1.21.1',loaderVersion:'0.19.5',port:25565,memoryMb:1024,javaPath:'java',runnerId:null},state:'RUNNING',pid:1}];
   else if(path==='/api/memory')body={totalMb:16000,freeMb:8000,reservedMb:1600,maxHeapMb:14400,committedHeapMb:0,startableHeapMb:14400};

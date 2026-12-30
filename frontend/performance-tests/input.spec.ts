@@ -1,10 +1,11 @@
 import {test,expect} from '@playwright/test';
+import {fallback,logWindow} from '../test-fallback';
 test('typing stays responsive with a large file list and audit history',async({page,context})=>{
  let savedContent='editable text',revision=0;
  const config={id:'test',name:'Performance server',loader:'NeoForge',minecraft:'1.21.1',loaderVersion:'21.1.252',port:25565,memoryMb:2048,javaPath:'/java'};
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
-  let result:any={};
+  let result:any=fallback(path);
   if(path==='/api/auth/session')result={appVersion:'test',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'test',origin:'http://127.0.0.1:8792',publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')result=[{config,state:'STOPPED',pid:null,directory:'/test',resources:null}];
   else if(path==='/api/memory')result={totalMb:16000,freeMb:8000,reservedMb:1600,maxHeapMb:14400,committedHeapMb:0,startableHeapMb:14400};
@@ -37,11 +38,11 @@ test('typing stays responsive with a large file list and audit history',async({p
  await page.getByRole('button',{name:'저장',exact:true}).click();await expect.poll(()=>savedContent).toBe('editable text'+'x'.repeat(15));
  await page.getByRole('button',{name:'다음 파일',exact:true}).click();await expect(page.getByRole('button',{name:'file-100.txt',exact:true})).toBeVisible();
  expect(await page.locator('.file-row').count()).toBe(100);
- await page.getByRole('button',{name:'계정과 보안',exact:true}).click();await expect(page.locator('.audit-list>div')).toHaveCount(300);await measure('사용자 이름');
+ await page.getByRole('button',{name:'사용자와 권한',exact:true}).click();await expect(page.locator('.audit-list>div')).toHaveCount(300);await measure('사용자 이름');
 });
 
 test('7000 log lines stay virtual and unchanged rows are reused on polling',async({page})=>{
- let append=false;
+ const lines=Array.from({length:7000},(_,i)=>({text:`[00:00:00] Mixin test log ${i}`}));
  await page.addInitScript(()=>{
   const w=window as any;w.timeFormats=0;
   const descriptor=Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype,'format')!;
@@ -49,21 +50,21 @@ test('7000 log lines stay virtual and unchanged rows are reused on polling',asyn
   const previous=Date.prototype.toLocaleTimeString;Date.prototype.toLocaleTimeString=function(...args){w.timeFormats++;return previous.apply(this,args);};
  });
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),path=url.pathname;let result:any={};
+  const url=new URL(route.request().url()),path=url.pathname;let result:any=fallback(path);
   if(path==='/api/auth/session')result={appVersion:'test',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'test',origin:'http://127.0.0.1:8792',publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')result=[{config:{id:'test',name:'Logs',loader:'NeoForge',minecraft:'1.21.1',loaderVersion:'21.1.252',port:25565,memoryMb:2048,javaPath:'/java'},state:'RUNNING',pid:123,directory:'/test',resources:null}];
   else if(path==='/api/version-catalog')result={versions:['21.1.252']};
-  else if(path.endsWith('/event-page')){const after=url.searchParams.get('after');result={hasOlder:false,events:!after?Array.from({length:7000},(_,i)=>({seq:i+1,time:'2026-10-12T00:00:00Z',kind:'info',text:`[00:00:00] Mixin test log ${i}`})):append&&after==='7000'?[{seq:7001,time:'2026-10-12T00:00:01Z',kind:'info',text:'new log'}]:[]};}
+  else if(path.endsWith('/log-window'))result=logWindow(lines,url);
   await route.fulfill({json:result});
  });
- await page.goto('/');await expect(page.getByText('7,000줄 로드됨')).toBeVisible();
+ await page.goto('/');await page.getByRole('button',{name:'원문 줄 보기'}).click();await expect(page.getByText('현재 7,000줄')).toBeVisible();
  await page.getByLabel('자동 스크롤',{exact:true}).uncheck();
  await page.getByTestId('log-viewport').evaluate(e=>{e.scrollTop=1000;});
- await expect(page.locator('.virtual-log').first()).toHaveAttribute('data-event-seq','28');
+ await expect(page.locator('.virtual-log').first()).toHaveAttribute('data-event-seq','28');await page.locator('.virtual-log').first().evaluate((row:any)=>{row.untouched=true;});
  expect(await page.locator('.virtual-log').count()).toBeLessThan(40);
  await expect(page.locator('.mixins pre')).toHaveCount(0);
- const before=await page.evaluate(()=>(window as any).timeFormats);append=true;
- await expect(page.getByText('7,001줄 로드됨')).toBeVisible();
+ const before=await page.evaluate(()=>(window as any).timeFormats);lines.push({text:'new log'});
+ await expect(page.getByText('현재 7,001줄')).toBeVisible();expect(await page.locator('.virtual-log').first().evaluate((row:any)=>row.untouched)).toBe(true);
  const after=await page.evaluate(()=>(window as any).timeFormats);
  expect(after-before).toBe(0);
  await page.getByRole('textbox',{name:'콘솔 명령',exact:true}).pressSequentially('say responsive');

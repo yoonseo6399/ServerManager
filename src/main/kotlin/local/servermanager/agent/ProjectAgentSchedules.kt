@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import java.nio.file.Path
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -14,7 +13,7 @@ data class ProjectAgentSchedule(val id:String,val guild:String,val channel:Strin
 internal class ProjectAgentSchedules(private val directory:Path,private val clock:()->Instant={Instant.now()}) {
     private val mapper=jacksonObjectMapper().findAndRegisterModules().disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
     private val file=directory.resolve("project-agent-schedules.json")
-    private var items:List<ProjectAgentSchedule> = if(file.exists())mapper.readValue(file.readText())else emptyList()
+    private var items:List<ProjectAgentSchedule> = mapper.loadOptional(file,"프로젝트 에이전트 예약") {emptyList()}
     init {if(items.any {it.state=="RUNNING"})save(items.map {if(it.state=="RUNNING")it.copy(state="INTERRUPTED",detail="앱 재시작: 중복 실행 방지를 위해 자동 재실행하지 않습니다.",updated=clock())else it})}
     private fun save(next:List<ProjectAgentSchedule>) {GeminiKeyPoolStore(directory).writePrivate(file,mapper.writeValueAsString(next));items=next}
     @Synchronized fun list(guild:String,user:String)=items.filter {it.guild==guild && it.user==user}.sortedByDescending {it.at}.take(100)

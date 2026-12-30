@@ -29,10 +29,11 @@ class RunnerHostIntegrationTest {
         Thread.ofVirtual().start {while(!echo.isClosed){val s=runCatching {echo.accept()}.getOrNull() ?: break;peers.add(s);Thread.ofVirtual().start {runCatching {s.getInputStream().copyTo(s.getOutputStream())}}}}
         val instance=Instance(id,"Fake",loader="Fabric",loaderVersion="test",port=echo.localPort,memoryMb=512,javaPath=javaBin,runnerId=agentId,fileSyncEnabled=false)
         folder.resolve("instance.json").writeText(mapper.writeValueAsString(instance))
-        assertTrue(GameHostMain.spawnDetached(home,javaBin,jar.toString(),false))
-        val seed=GameHostClient.connect(home,"seed",retryMillis=10000)
-        val process=seed.start(id,listOf(javaBin,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString(),"chatter"),game,System.getenv(),echo.localPort).process
-        val pid=process.pid();seed.close();Thread.sleep(300)
+        val process=try {
+            assertTrue(GameHostMain.spawnDetached(home,javaBin,jar.toString(),false))
+            GameHostClient.connect(home,"seed",retryMillis=10000).use {it.start(id,listOf(javaBin,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString(),"chatter"),game,System.getenv(),echo.localPort).process}
+        } catch(e:Throwable){TestHosts.remove(home);throw e}
+        val pid=process.pid();Thread.sleep(300)
         val secret=DirectRelayCrypto.newSecret();val hub=DirectRelayHub(relayId,secret);hub.listen(0,0,"127.0.0.1");hub.applyPolicy(RelayPolicy(1,mapOf(agentId to 1L),listOf(RelayRoute("play.example.com",agentId,id))))
         val children=CopyOnWriteArrayList<Process>();val messages=CopyOnWriteArrayList<RunnerMessage>();val lines=CopyOnWriteArrayList<String>()
         fun controller():Pair<Process,java.io.PrintWriter> {
@@ -97,11 +98,10 @@ class RunnerHostIntegrationTest {
                 println("RUNNER-HOST-PROOF fakeGamePid=$pid hostPid=${GameHostClient.readEndpoint(home)!!.pid} controllers=${children.map {it.pid()}} relayPreserved=true consoleReattached=true")
             }
         } finally {
-            children.forEach {if(it.isAlive){it.outputStream.writer().let {w->w.write("EXIT\n");w.flush()};if(!it.waitFor(5,TimeUnit.SECONDS))it.destroyForcibly()}}
+            children.forEach {if(it.isAlive){runCatching {it.outputStream.writer().let {w->w.write("EXIT\n");w.flush()}};if(!it.waitFor(5,TimeUnit.SECONDS))it.destroyForcibly()}}
             hub.close();echo.close();peers.forEach {it.close()}
             runCatching {GameHostClient.connect(home,"cleanup",retryMillis=3000).use {it.stop(id,pid)}}
-            process.waitFor(10,TimeUnit.SECONDS);HostLifecycle.replaceIfIdle(home)
-            home.resolve("host-launch-label.txt").takeIf {it.exists()}?.readText()?.let {ProcessBuilder("/bin/launchctl","remove",it).start().waitFor()}
+            runCatching {process.waitFor(10,TimeUnit.SECONDS)};TestHosts.remove(home)
         }
     }
     @Test fun `incompatible live relay host fails runner initialization before health callback`() {

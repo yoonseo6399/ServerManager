@@ -1,9 +1,10 @@
 import {test,expect} from '@playwright/test';
+import {fallback} from '../test-fallback';
 
 test('dependency refusal offers orange force enable beside reason and confirms exact override payload',async({page})=>{
  const previews:any[]=[],toggles:any[]=[];let forbidden=false;
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),path=url.pathname;let body:any={};
+  const url=new URL(route.request().url()),path=url.pathname;let body:any=fallback(path);
   if(path==='/api/auth/session')body={appVersion:'fixture',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'fixture',origin:url.origin,publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')body=[{config:{id:'test',name:'모드 검증',loader:'NeoForge',minecraft:'1.21.1',loaderVersion:'21.1.252',port:25565,memoryMb:1024,javaPath:'java',runnerId:null},state:'STOPPED',pid:null}];
   else if(path==='/api/memory')body={totalMb:16000,freeMb:8000,reservedMb:1600,maxHeapMb:14400,committedHeapMb:0,startableHeapMb:14400};
@@ -40,7 +41,7 @@ test('dependency refusal offers orange force enable beside reason and confirms e
 test('a failed initial inventory is retryable and no longer spins forever',async({page})=>{
  let refreshes=0;
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),path=url.pathname;let body:any={};
+  const url=new URL(route.request().url()),path=url.pathname;let body:any=fallback(path);
   if(path==='/api/auth/session')body={appVersion:'fixture',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'fixture',origin:url.origin,publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')body=[{config:{id:'test',name:'모드 검증',loader:'Fabric',minecraft:'1.21.1',port:25565,memoryMb:1024},state:'STOPPED',pid:null}];
   else if(path==='/api/memory')body={totalMb:16000,freeMb:8000,reservedMb:1600,maxHeapMb:14400,committedHeapMb:0,startableHeapMb:14400};

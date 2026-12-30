@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {fallback} from '../test-fallback';
 
 test('large mod list keeps filtering responsive, pages rows and does not rescan on status polls',async({page})=>{
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
@@ -6,7 +7,7 @@ test('large mod list keeps filtering responsive, pages rows and does not rescan 
  mods.push({filename:'offline.jar.disabled',enabled:false,size:100,sha256:'b'.repeat(64),warning:'Modrinth에서 찾지 못해 의존성을 확인할 수 없습니다',source:null});
  let inventoryReads=0,refreshes=0,preview:any=null;const calls:string[]=[];
  await page.route('**/api/**',async route=>{
-  const url=new URL(route.request().url()),path=url.pathname;let body:any={};calls.push(route.request().method()+' '+path);
+  const url=new URL(route.request().url()),path=url.pathname;let body:any=fallback(path);calls.push(route.request().method()+' '+path);
   if(path==='/api/auth/session')body={appVersion:'0.4.3',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'fixture',origin:url.origin,publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')body=[{config:{id:'test',name:'모드 검증',loader:'Fabric',minecraft:'1.21.1',loaderVersion:'0.19.5',port:25565,memoryMb:1024,javaPath:'java',runnerId:null},state:'STOPPED',fileTransfer:{phase:'UPLOADING',files:2500,totalFiles:5000,bytes:10485760,totalBytes:41943040,bytesPerSecond:1048576,remainingSeconds:30,message:'이어받기'},pid:null,directory:'/fixture/server',eulaAccepted:true,resources:null}];
   else if(path==='/api/memory')body={totalMb:16000,freeMb:8000,reservedMb:1600,maxHeapMb:14400,committedHeapMb:0,startableHeapMb:14400};

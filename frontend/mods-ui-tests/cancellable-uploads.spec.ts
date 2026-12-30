@@ -61,6 +61,13 @@ test('nested folder jobs restore as one card without individual filenames and di
  await expect(card).toContainText('폴더 업로드 완료');await card.getByRole('button',{name:'업로드 알림 닫기'}).click();await expect(card).toHaveCount(0);expect(f.jobs.size).toBe(0);
 });
 
+test('a folder upload says that it waits for the runner and goes on by itself',async({page})=>{
+ const f=await fixture(page),group={id:randomUUID(),name:'config',files:2,bytes:5000000},message='실행기 연결을 기다리는 중 · 연결되면 처음부터 다시 보냅니다';
+ const rows=[f.seed('QUEUED'),f.seed('QUEUED')];for(const s of rows)Object.assign(s,{folderGroup:group,transferred:0,message});
+ await page.goto('/');const card=page.locator('.folder-upload');await expect(card).toContainText(message);await expect(card.getByRole('button',{name:'취소',exact:true})).toBeVisible();
+ for(const s of rows)Object.assign(s,{phase:'COMPLETE',transferred:s.size,cancellable:false,revision:s.revision+1});await expect(card).toContainText('폴더 업로드 완료');
+});
+
 test('dropping a folder creates one progress row and cancellation stops remaining files',async({page})=>{
  const f=await fixture(page);await page.goto('/');await page.getByRole('button',{name:'파일 관리자',exact:true}).click();await expect(page.getByLabel('파일 목록 새로고침')).toBeEnabled();
  await page.locator('.files-panel').evaluate(element=>{

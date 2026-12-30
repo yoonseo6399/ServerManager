@@ -13,7 +13,12 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** One authenticated WSS session. Negative IDs keep relay traffic separate from game streams. */
 class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:(Int,ByteArray,Int)->Boolean):AutoCloseable {
-    private data class Stream(val socket:Socket,val ready:CountDownLatch=CountDownLatch(1))
+    /** Data for one player is queued, so an endpoint that stopped reading cannot hold up the shared session for everyone else. */
+    private inner class Stream(val id:Int,val socket:Socket) {
+        val ready=CountDownLatch(1)
+        val writer=RelaySocketWriter(socket,budget,RelayEvents.NONE,emptyMap(),{end(id,true)},MAX_BACKLOG)
+    }
+    private val budget=RelayByteBudget()
     private val streams=ConcurrentHashMap<Int,Stream>()
     private val slots=Semaphore(32)
     private val ids=AtomicInteger(-1)
@@ -55,8 +60,8 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
         try {server.bind(InetSocketAddress("0.0.0.0",port),32)} catch(e:Exception) {server.close();throw e}
         synchronized(listenerGate) {listener=server}
         acceptTask=workers.submit {
-            while(!closed && listener===server) {
-                val socket=runCatching {server.accept()}.getOrNull() ?: break
+            while(true) {
+                val socket=server.nextConnection {!closed && listener===server} ?: break
                 synchronized(listenerGate) {
                     if(closed || listener!==server || !slots.tryAcquire())socket.close()
                     else {
@@ -64,7 +69,7 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
                         if(id>=0){slots.release();socket.close()}
                         else {
                             socket.tcpNoDelay=true
-                            val stream=Stream(socket);streams[id]=stream
+                            val stream=Stream(id,socket);streams[id]=stream
                             workers.submit {pump(id,stream,true)}
                         }
                     }
@@ -74,7 +79,7 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
     }
     @Synchronized fun open(id:Int,port:Int) {
         if(closed || id>=0 || streams.containsKey(id) || !slots.tryAcquire()) {text(RunnerMessage("relay-closed",streamId=id));return}
-        val stream=Stream(Socket());streams[id]=stream
+        val stream=Stream(id,Socket());streams[id]=stream
         workers.submit {
             try {
                 stream.socket.connect(InetSocketAddress("127.0.0.1",port),3000);stream.socket.tcpNoDelay=true
@@ -86,8 +91,7 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
     }
     fun ready(id:Int) {streams[id]?.ready?.countDown()}
     fun receive(id:Int,bytes:ByteArray) {
-        val stream=streams[id] ?: return
-        runCatching {stream.socket.getOutputStream().write(bytes)}.onFailure {end(id,true)}
+        streams[id]?.writer?.offer(bytes)
     }
     private fun pump(id:Int,stream:Stream,request:Boolean) {
         try {
@@ -98,9 +102,12 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
             while(!closed) {val count=input.read(buffer);if(count<0 || !binary(id,buffer,count))break}
         } catch(_:Exception) {} finally {end(id,true)}
     }
+    /** The other side's close follows its data, so what was already accepted is still written; an end on this side has nothing left to say. */
     fun end(id:Int,notify:Boolean=false) {
         val stream=streams.remove(id) ?: return
-        stream.ready.countDown();runCatching {stream.socket.close()};slots.release()
+        stream.ready.countDown()
+        if(notify || closed)stream.writer.close("LOCAL_CLOSE") else stream.writer.finish("REMOTE_CLOSE")
+        slots.release()
         if(notify)text(RunnerMessage("relay-closed",streamId=id))
     }
     @Synchronized override fun close() {
@@ -109,4 +116,5 @@ class TcpRelayPeer(private val text:(RunnerMessage)->Boolean,private val binary:
         try {stopListener()}
         finally {streams.keys.toList().forEach {end(it)};workers.shutdownNow()}
     }
+    private companion object {const val MAX_BACKLOG=32*1024*1024}
 }

@@ -29,6 +29,19 @@ class TcpRelayPeerTest {
             } finally {ingress.close();central.close();pool.shutdownNow()}
         }
     }
+    @Test @Timeout(20) fun `an endpoint that stopped reading does not hold up the session and accepted data still arrives before the end`() {
+        ServerSocket(0).use {stuck->ServerSocket(0).use {fine->
+            val opened=java.util.concurrent.CountDownLatch(2)
+            TcpRelayPeer({if(it.type=="relay-opened")opened.countDown();true},{_,_,_->true}).use {peer->
+                peer.open(-1,stuck.localPort);peer.open(-2,fine.localPort);stuck.accept().use {fine.accept().use {player->
+                    assertTrue(opened.await(5,TimeUnit.SECONDS));val finished=java.util.concurrent.CountDownLatch(1)
+                    kotlin.concurrent.thread(isDaemon=true) {repeat(256){peer.receive(-1,ByteArray(64*1024))};peer.receive(-2,"kicked".toByteArray());peer.end(-2);finished.countDown()}
+                    assertTrue(finished.await(8,TimeUnit.SECONDS),"the shared session waits for the stuck endpoint")
+                    player.soTimeout=3000;assertEquals("kicked",String(player.getInputStream().readAllBytes()));assertEquals(1,peer.streamCount())
+                }}
+            }
+        }}
+    }
     @Test @Timeout(25) fun `disable and close wait for native accept exit before returning`() {
         val peer=TcpRelayPeer({true},{_,_,_->true})
         val port=ServerSocket(0).use {it.localPort}

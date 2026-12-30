@@ -21,8 +21,8 @@ class HostReplacementTest {
     private fun gameCommand(dir:Path)=listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",dir.toString())
     private fun await(message:String,timeout:Long=10000,condition:()->Boolean){val end=System.currentTimeMillis()+timeout;while(!condition()){assertTrue(System.currentTimeMillis()<end,message);Thread.sleep(50)}}
     /** A real separate host JVM, because a replacement terminates the process named in endpoint.json. */
-    private fun hostProcess(home:Path):Process {
-        val host=ProcessBuilder(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.GameHostProcessMain",home.toString(),"0.6.0","--game-host").redirectErrorStream(true).start().also {processes.add(it)}
+    private fun hostProcess(home:Path,version:String="0.6.0",vararg more:String):Process {
+        val host=ProcessBuilder(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.GameHostProcessMain",home.toString(),version,"--game-host",*more).redirectErrorStream(true).start().also {processes.add(it)}
         await("host process did not start",20000){GameHostClient.readEndpoint(home)!=null}
         return host
     }
@@ -50,6 +50,24 @@ class HostReplacementTest {
         assertTrue(host.isAlive && started.process.isAlive)
         c.stop("srv",started.process.pid());assertTrue(started.process.waitFor(10,TimeUnit.SECONDS));c.ackExit("srv",started.process.pid())
         assertTrue(HostLifecycle.replaceIdleHost(home,c).done,"replacement proceeds once the game ended")
+    }
+
+    /** An installation that replaces the Java of a running host leaves it unable to start any program, although its version is right. */
+    @Test fun `the manager exchanges an idle host of another version or on a replaced Java before a start, and keeps one with games`() {
+        for((version,java) in listOf("0.6.0" to emptyArray(),"0.7.0" to arrayOf("--java=21.0.1+1"))) {
+            val home=Files.createTempDirectory("hr-renew");val game=Files.createTempDirectory("hr-renew-game");val old=hostProcess(home,version,*java)
+            val games=HostedGames(home,"manager",{hostProcess(home,"0.7.0").isAlive},retryMillis=10000,renewTo="0.7.0").track()
+            assertTrue(games.connection()!!.outdated("0.7.0"))
+            val first=games.connection()!!.start("first",gameCommand(game),game,System.getenv()).process
+            val second=games.launch("second",gameCommand(game),game,System.getenv())!!
+            assertEquals(old.pid(),games.connection()!!.hostPid,"a game is never cut off, so this start still uses the old host")
+            for(process in listOf(first,second)) {games.connection()!!.stop(if(process===first)"first" else "second",process.pid());assertTrue(process.waitFor(10,TimeUnit.SECONDS))}
+            games.released("first",first.pid())
+            val next=games.launch("second",gameCommand(game),game,System.getenv())!!
+            assertTrue(old.waitFor(15,TimeUnit.SECONDS),"the old host of $version ended")
+            assertNotEquals(old.pid(),games.connection()!!.hostPid);assertFalse(games.connection()!!.outdated("0.7.0"))
+            games.connection()!!.stop("second",next.pid());assertTrue(next.waitFor(10,TimeUnit.SECONDS))
+        }
     }
 
     @Test fun `replacement blocks new starts until it is cancelled and expires on its own if the controller disappears`() {

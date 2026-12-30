@@ -34,6 +34,9 @@ data class RunnerMessage(val type:String,val instanceId:String?=null,val state:S
     val token:String?=null,val streamId:Int?=null,val command:String?=null,val cpuPercent:Double?=null,val rssMb:Double?=null,
     val uptimeSeconds:Long?=null,val playerCount:Int?=null,val players:List<String>?=null,val pid:Long?=null)
 
+/** The runner is offline or did not answer. Whether it carried out a request that was already sent is unknown. */
+class RunnerUnavailable(message:String):IllegalStateException(message)
+
 @Service
 class RunnerGateway(private val registry:RunnerRegistry,private val manager:ServerManager,private val network:GameNetwork?=null,private val directRelay:DirectRelayService?=null):AbstractWebSocketHandler(),RemoteController {
     private val logger=org.slf4j.LoggerFactory.getLogger(RunnerGateway::class.java)
@@ -193,7 +196,12 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
     private val handshakeSlots=java.util.concurrent.Semaphore(64)
     private var sharedListener:ServerSocket?=null
     private val io=Executors.newCachedThreadPool()
-    private data class GameStream(val id:Int,val runnerId:String,val instanceId:String,val socket:Socket,val opened:CountDownLatch=CountDownLatch(1))
+    /** Data for one player is queued, so a player who stopped reading cannot hold up the runner's connection and with it every other player. */
+    private inner class GameStream(val id:Int,val runnerId:String,val instanceId:String,val socket:Socket) {
+        val opened=CountDownLatch(1)
+        val writer=RelaySocketWriter(socket,playerBudget,RelayEvents.NONE,emptyMap(),{closeStream(this,true)},32*1024*1024)
+    }
+    private val playerBudget=RelayByteBudget(256L*1024*1024)
     @jakarta.annotation.PreDestroy fun closeDatagrams(){tcpRelays.values.forEach {it.close()};tcpRelays.clear();sable.close();udpOutboxes.values.forEach {it.close()};udpOutboxes.clear();udpSessions.values.forEach {runCatching {it.close()}};udpSessions.clear()}
     @PostConstruct fun attach() { manager.attachRemoteController(this);RemoteLlm.provider=::llmChat;RemoteLlm.conversationProvider=::llmConversation;RemoteLlm.budgetConversationProvider=::llmBudgetConversation;RemoteLlm.modelLimitProvider={size,pinned->val id=pinned ?: streamingLlmRunners.sorted().firstOrNull {llmReady(it)};id?.let {llmAdmin(it,"probe").path("modelLimits").path(size).asInt().takeIf {value->value>0}}};directRelay?.sender={id,message->send(id,message)};directRelay?.connectedCheck={connected(it)};directRelay?.core?.onModesChanged={applyRunnerModes()};network?.targetFor={i->i.runnerId?.let {directRelay?.core?.dnsTargetFor(it)}} }
     override fun afterConnectionEstablished(session:WebSocketSession) {
@@ -211,7 +219,9 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         registry.tcpRelayCapability(id,false)
         registry.connected(id);standingConsents.remove(id)
         directRelay?.core?.onDisconnect(id) // Consent/capability must come from this authenticated connection.
+        val unanswered=unansweredRequests(id) // Read before the new connection can receive any.
         sessions.put(id,session)?.takeIf { it!==session }?.let { previous ->
+            unanswered()
             standingSshDisconnected?.invoke(id,previous)
             sockets.values.filter {it.runnerId==id}.forEach {closeStream(it,false)}
             manager.remoteDisconnected(id)
@@ -229,12 +239,28 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         if(sessions[id]!==session || registry.active(id)==null) { session.close(CloseStatus.POLICY_VIOLATION);return }
         if(message.payload.length>256*1024) { session.close(CloseStatus.TOO_BIG_TO_PROCESS);return }
         val event=runCatching { mapper.readValue<RunnerMessage>(message.payload) }.getOrNull() ?: return
+        // Spring closes a session whose handler throws. One message about, for example, a deleted server must not disconnect all the others.
+        try {receive(session,id,event)} catch(e:Exception) {
+            val now=System.nanoTime();val last=messageFailures.put("$id:${event.type}",now)
+            if(last==null || now-last>600_000_000_000L)logger.warn("Runner message {} from {} could not be handled: {}",event.type,id,e.toString())
+            else messageFailures["$id:${event.type}"]=last
+        }
+    }
+    private val messageFailures=ConcurrentHashMap<String,Long>()
+    private fun receive(session:WebSocketSession,id:String,event:RunnerMessage) {
         if(directRelay?.core?.onRunnerMessage(id,event)==true)return
         when(event.type) {
             "standing-ssh-consent" -> {
                 val fingerprint=event.detail?.takeIf {it.matches(Regex("SHA256:[A-Za-z0-9+/]{43}"))}
                 val consentId=event.token?.takeIf {runCatching {standingId(it)}.isSuccess}
                 if(fingerprint!=null && consentId!=null)standingConsents[id]=StandingConsent(session,fingerprint,consentId,System.nanoTime()) else standingConsents.remove(id)
+            }
+            "host-exit-status" -> event.instanceId?.let {instance->
+                if(registry.active(id)?.allowedInstanceIds?.contains(instance)==true && event.state in setOf("CLEAR","HOST_EXIT_MISSING_PROOF","HOST_EXIT_MANAGER_UNCONFIRMED","HOST_EXIT_VERIFICATION_FAILED","HOST_EXIT_LOCAL_PENDING"))runCatching {
+                    require(manager.instance(instance).runnerId==id)
+                    val path=manager.profileDir(instance).resolve("host-exit-diagnostic.json")
+                    if(event.state=="CLEAR")java.nio.file.Files.deleteIfExists(path) else atomicText(path,mapper.writeValueAsString(HostedExitDiagnostic(id,event.state!!)))
+                }
             }
             "handoff-report" -> event.instanceId?.let {instance->
                 if(registry.active(id)?.allowedInstanceIds?.contains(instance)==true && event.detail!=null && event.detail.length<=4096)runCatching {
@@ -340,7 +366,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
             }
             "log" -> event.instanceId?.let { manager.remoteLog(it,id,event.state ?: "output",event.detail ?: "") }
             "opened" -> event.streamId?.let { stream -> sockets[stream]?.takeIf { it.runnerId==id }?.opened?.countDown() }
-            "closed" -> event.streamId?.let { stream -> sockets[stream]?.takeIf { it.runnerId==id }?.let { closeStream(it,false) } }
+            "closed" -> event.streamId?.let { stream -> sockets[stream]?.takeIf { it.runnerId==id }?.let { closeStream(it,false,"REMOTE_CLOSE") } }
         }
     }
     override fun handleBinaryMessage(session:WebSocketSession,message:BinaryMessage) {
@@ -359,21 +385,34 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
             return
         }
         val stream=sockets[streamId]?.takeIf { it.runnerId==id } ?: return
-        val bytes=ByteArray(buffer.remaining());buffer.get(bytes)
-        runCatching { stream.socket.getOutputStream().write(bytes);stream.socket.getOutputStream().flush() }.onFailure { closeStream(stream,true) }
+        stream.writer.offer(ByteArray(buffer.remaining()).also(buffer::get))
     }
     override fun afterConnectionClosed(session:WebSocketSession,status:CloseStatus) {
         val id=session.attributes["runnerId"] as? String ?: return
         if(session.attributes["sableUdp"]==true){if(udpSessions.remove(id,session)){udpOutboxes.remove(id)?.close();sable.removeRunner(id)};return}
         if(sessions.remove(id,session)) {
-            standingConsents.remove(id);standingSshDisconnected?.invoke(id,session)
+            standingConsents.remove(id);runCatching {standingSshDisconnected?.invoke(id,session)}
             tcpRelays.remove(id)?.close()
             udpOutboxes.remove(id)?.close();udpSessions.remove(id)?.let {runCatching {it.close()}};sable.removeRunner(id)
             tokens.remove(id);registry.disconnected(id);manager.remoteDisconnected(id);directRelay?.core?.onDisconnect(id)
-            liveFileRunners.remove(id);runtimeUpdateRunners.remove(id);runtimeReports.remove(id);extendedLogRunners.remove(id);extendedLlmRunners.remove(id);restartRunners.remove(id);llmRunners.remove(id);agentLlmRunners.remove(id);streamingLlmRunners.remove(id);budgetLlmRunners.remove(id);strataLlmRunners.remove(id);piLlmRunners.remove(id);memoryLlmRunners.remove(id);llmAnswered.remove(id);llmRequests.values.filter {it.runner==id}.forEach {it.future.completeExceptionally(IllegalStateException("실행기가 연결 해제됐습니다"))}
-            workspaceRequests.values.filter {it.runner==id}.forEach {it.future.completeExceptionally(IllegalStateException("실행기가 연결 해제됐습니다. 파일을 다시 확인하세요"))}
+            liveFileRunners.remove(id);runtimeUpdateRunners.remove(id);runtimeReports.remove(id);extendedLogRunners.remove(id);extendedLlmRunners.remove(id);restartRunners.remove(id);llmRunners.remove(id);agentLlmRunners.remove(id);streamingLlmRunners.remove(id);budgetLlmRunners.remove(id);strataLlmRunners.remove(id);piLlmRunners.remove(id);memoryLlmRunners.remove(id);llmAnswered.remove(id);unansweredRequests(id)()
             sockets.values.filter { it.runnerId==id }.forEach { closeStream(it,false) }
         }
+    }
+    /** Ends what was asked over a connection that is gone. Without this every caller waits until its own time limit. */
+    private fun unansweredRequests(id:String):()->Unit {
+        val llm=llmRequests.values.filter {it.runner==id};val files=workspaceRequests.values.filter {it.runner==id}
+        return {
+            llm.forEach {it.future.completeExceptionally(IllegalStateException("실행기가 연결 해제됐습니다"))}
+            files.forEach {it.future.completeExceptionally(RunnerUnavailable("실행기가 연결 해제됐습니다. 파일을 다시 확인하세요"))}
+        }
+    }
+    fun retryVerified(id:String,version:String,allowPrerelease:Boolean,allowRollback:Boolean):Boolean {
+        SignedUpdates.compare(version,"0.0.0")
+        check(registry.remoteUpdateSupported(id) && registry.releaseSelectionSupported(id))
+        if(allowRollback)check(registry.rollbackSupported(id))
+        return connected(id) && send(id,RunnerMessage("retry-verified-update",detail="WHEN_IDLE",command=version,
+            state=if(allowRollback)"STABLE_ROLLBACK" else if(allowPrerelease)"BETA_OK" else null))
     }
     fun requestUpdate(id:String,pause:Boolean,version:String?=null,allowPrerelease:Boolean=false,allowRollback:Boolean=false):Boolean {
         check(registry.remoteUpdateSupported(id))
@@ -425,13 +464,12 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         check(config.enabled)
         check(activeRoutes.none { (id,runner)->runner==runnerId && id!=instance.id && manager.instance(id).port==instance.port }) { "이 실행기의 내부 게임 포트를 다른 서버가 사용 중입니다" }
         if(sharedListener?.isClosed!=false) {
-            val listener=ServerSocket();listener.reuseAddress=false
-            try {listener.bind(InetSocketAddress(if(config.relayRunnerId==null)"0.0.0.0" else "127.0.0.1",config.port),50)}
-            catch(e:Exception){listener.close();throw IllegalStateException("공유 게임 포트 ${config.port}를 열 수 없습니다")}
+            val listener=try {openGamePort(if(config.relayRunnerId==null)"0.0.0.0" else "127.0.0.1",config.port)}
+            catch(e:Exception){throw IllegalStateException("공유 게임 포트 ${config.port}를 열 수 없습니다")}
             sharedListener=listener
             io.submit {
-                while(!listener.isClosed) {
-                    val player=runCatching {listener.accept()}.getOrNull() ?: break
+                while(true) {
+                    val player=listener.nextConnection() ?: break
                     if(!handshakeSlots.tryAcquire()){player.close();continue}
                     io.submit {
                         var handed=false
@@ -472,11 +510,9 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         if(relayMode(runnerId)!=RelayMode.MANAGER)return
         if(network?.config()?.enabled==true){openSharedRelay(instance,runnerId);return}
         if(listeners.containsKey(instance.id))return
-        val listener=ServerSocket();listener.reuseAddress=false
-        try {listener.bind(InetSocketAddress("0.0.0.0",instance.port),50)}
-        catch(e:Exception){listener.close();throw IllegalStateException("게임 중계 포트 ${instance.port}를 열 수 없습니다")}
+        val listener=try {openGamePort("0.0.0.0",instance.port)} catch(e:Exception){throw IllegalStateException("게임 중계 포트 ${instance.port}를 열 수 없습니다")}
         listeners[instance.id]=listener
-        io.submit {while(!listener.isClosed){val socket=runCatching {listener.accept()}.getOrNull() ?: break;relayPlayer(socket,instance.id,runnerId)}}
+        io.submit {while(true){val socket=listener.nextConnection() ?: break;relayPlayer(socket,instance.id,runnerId)}}
     }
     override fun sableStatus(instance:Instance):SableRelayStatus {
         if(directRelay?.core?.store?.config()?.enabled==true && instance.runnerId?.let {relayMode(it)}!=RelayMode.MANAGER)return directRelay.core.sableStatus(instance.id,instance.runnerId)
@@ -515,23 +551,25 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         if(!runCatching {SignedUpdates.compare(version,"0.4.0-beta.6")>=0}.getOrDefault(false))return false
         return send(id,RunnerMessage("idle-stop",instanceId=instance.id,detail=requestId))
     }
-    private fun closeStream(stream:GameStream,notify:Boolean) {
+    /** With [afterData] the player still receives everything accepted before the close, such as the reason for a kick. */
+    private fun closeStream(stream:GameStream,notify:Boolean,afterData:String?=null) {
         if(sockets.remove(stream.id,stream)) {
             sable.removeStream(stream.runnerId,stream.id)
-            runCatching { stream.socket.close() }
+            if(afterData!=null)stream.writer.finish(afterData) else stream.writer.close("LOCAL_CLOSE")
             if(notify)send(stream.runnerId,RunnerMessage("close",instanceId=stream.instanceId,streamId=stream.id))
         }
     }
     private fun requireRunner(instance:Instance):String {
         val id=instance.runnerId ?: error("실행기를 선택하세요")
         check(registry.active(id)?.allowedInstanceIds?.contains(instance.id)==true) { "기기 등록자의 서버 사용 허용이 필요합니다" }
-        check(connected(id)) { "실행기가 오프라인입니다" }
+        if(!connected(id))throw RunnerUnavailable("실행기가 오프라인입니다")
         return id
     }
     override fun runnerRuntime(runnerId:String)=runtimeReports[runnerId]?.takeIf {connected(runnerId)}
     override fun supportsJavaSelection(instance:Instance)=instance.runnerId?.let {runnerRuntime(it)}?.features?.contains(RunnerRuntimeReport.JAVA_SELECT)==true
     override fun supportsJvmArgs(instance:Instance)=instance.runnerId?.let {runnerRuntime(it)}?.features?.contains(RunnerRuntimeReport.JVM_ARGS)==true
     fun refreshRuntime(runnerId:String)=send(runnerId,RunnerMessage("runtime-refresh"))
+    override fun online(instance:Instance)=instance.runnerId?.let(::connected)==true
     override fun supportsLiveFiles(instance:Instance)=instance.runnerId in liveFileRunners && connected(instance.runnerId!!)
     override fun supportsExtendedLogs(instance:Instance)=instance.runnerId in extendedLogRunners && connected(instance.runnerId!!)
     override fun supportsRuntimeUpdate(instance:Instance)=instance.runnerId in runtimeUpdateRunners && connected(instance.runnerId!!)
@@ -543,9 +581,9 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         val id=requireRunner(instance);check(supportsWorkspace(instance)) {"실행기를 0.4.5 이상으로 업데이트하세요"}
         check(workspaceSlots.tryAcquire()) {"파일 요청이 많습니다. 잠시 후 다시 시도하세요"}
         val key=java.util.UUID.randomUUID().toString();val pending=PendingWorkspace(id,instance.id,java.util.concurrent.CompletableFuture());workspaceRequests[key]=pending
-        try {check(send(id,RunnerMessage("workspace",instanceId=instance.id,token=key,detail=mapper.writeValueAsString(request)))) {"실행기 연결을 확인하세요"};return pending.future.get(45,TimeUnit.SECONDS)}
-        catch(e:java.util.concurrent.TimeoutException){throw IllegalStateException("실행기 응답이 지연됐습니다. 작업 결과를 확인한 뒤 다시 시도하세요")}
-        catch(e:java.util.concurrent.ExecutionException){throw IllegalStateException(e.cause?.message ?: "실행기 파일 작업 실패")}
+        try {if(!send(id,RunnerMessage("workspace",instanceId=instance.id,token=key,detail=mapper.writeValueAsString(request))))throw RunnerUnavailable("실행기 연결을 확인하세요");return pending.future.get(RunnerWorkspace.ANSWER_SECONDS,TimeUnit.SECONDS)}
+        catch(e:java.util.concurrent.TimeoutException){throw RunnerUnavailable("실행기 응답이 지연됐습니다. 작업 결과를 확인한 뒤 다시 시도하세요")}
+        catch(e:java.util.concurrent.ExecutionException){val message=e.cause?.message ?: "실행기 파일 작업 실패";throw if(e.cause is RunnerUnavailable)RunnerUnavailable(message) else IllegalStateException(message)}
         finally{workspaceRequests.remove(key);workspaceSlots.release()}
     }
     override fun install(instance:Instance,requestId:String) {
@@ -591,7 +629,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         if(activeRoutes.isEmpty()){sharedListener?.close();sharedListener=null;sable.close()}
         sableStates.remove(instance.id)
         listeners.remove(instance.id)?.close()
-        sockets.values.filter { it.instanceId==instance.id }.forEach { closeStream(it,true) }
+        sockets.values.filter { it.instanceId==instance.id }.forEach { closeStream(it,true,"SERVER_STOPPED") }
     }
 }
 

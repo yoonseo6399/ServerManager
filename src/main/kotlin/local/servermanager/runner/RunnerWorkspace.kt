@@ -10,7 +10,7 @@ data class WorkspaceRequest(val op:String,val config:Instance,val path:String=""
 
 /** All paths are resolved against a locally granted folder, never a path supplied by the manager. */
 class RunnerWorkspace(private val base:Path,private val history:Path,private val logDirectory:Path=base.parent,private val beforeMutation:(String?)->Unit={},private val javaFor:(Instance,Int)->String={_,_->System.getProperty("java.home")+"/bin/java"},private val launcherDownloads:LauncherDownloads=LauncherDownloads(),private val catalogFetch:((String)->String)?=null,private val stopped:()->Unit) {
-    companion object {const val CHUNK=64*1024;const val MAX=256L*1024*1024}
+    companion object {const val CHUNK=64*1024;const val MAX=256L*1024*1024;/** How long the manager waits for an answer. */ const val ANSWER_SECONDS=45L}
     private val mapper=jacksonObjectMapper()
     private val logSearch=LogSearch(logDirectory,base)
     private val runtimeUpdate=RuntimeUpdate(base,history.resolve("runtime-updates")){instance,stage,log->
@@ -31,7 +31,8 @@ class RunnerWorkspace(private val base:Path,private val history:Path,private val
             node.put("entryJar",pinned);meta.writeText(mapper.writeValueAsString(node))
         }
     }
-    private data class Upload(val path:String,val temporary:Path,val revision:String?,var bytes:Long=0,val at:Long=System.currentTimeMillis())
+    /** [at] is the last time data arrived: a slow upload stays valid for as long as it moves. */
+    private data class Upload(val path:String,val temporary:Path,val revision:String?,var bytes:Long=0,var at:Long=System.currentTimeMillis())
     private val uploads=mutableMapOf<String,Upload>()
     private var modListing:ModInventorySnapshot?=null
     private fun path(relative:String):Path {
@@ -64,6 +65,15 @@ class RunnerWorkspace(private val base:Path,private val history:Path,private val
             }
             journal.deleteIfExists()
         }
+        removeOrphans()
+    }
+    private var orphansRemoved=false
+    /** Uploads live in memory, so data without one belongs to a runner that is gone. An interrupted write still needs its data until it is recovered. */
+    private fun removeOrphans() {
+        if(orphansRemoved || !history.isDirectory(LinkOption.NOFOLLOW_LINKS) || history.listDirectoryEntries(".write-*.json").isNotEmpty())return
+        val known=uploads.values.map {it.temporary.name}
+        history.listDirectoryEntries(".remote-upload-*.tmp").filter {it.name !in known}.forEach {runCatching {it.deleteIfExists()}}
+        orphansRemoved=true
     }
     private fun commit(upload:Upload,target:Path) {
         history.createDirectories();require(!Files.isSymbolicLink(history));val backup=if(target.exists())"saved-${UUID.randomUUID()}-${target.name}" else null
@@ -75,12 +85,14 @@ class RunnerWorkspace(private val base:Path,private val history:Path,private val
     private fun revision(p:Path)="${p.fileSize()}:${Files.getLastModifiedTime(p).toMillis()}"
     fun matches(directory:Path)=base==directory
     @Synchronized fun busy()=runtimeUpdate.busy() || uploads.values.any {System.currentTimeMillis()-it.at<=15*60*1000}
+    /** The manager starts an upload over when its connection is lost. What is left here would only keep the server from being started. */
+    @Synchronized fun dropUploads() {uploads.values.forEach {runCatching {it.temporary.deleteIfExists()}};uploads.clear()}
     @Synchronized fun execute(req:WorkspaceRequest):Any {
         val readOnly=req.op in setOf("LIST","STAT","READ","LOG_LIST","LOG_PAGE","LOG_WINDOW","LOG_SEARCH_START","LOG_SEARCH_VIEW","LOG_SEARCH_CANCEL","RUNTIME_STATUS","LOG_STAT","LOG_READ","MOD_SCAN")
         check(!runtimeUpdate.busy() || readOnly || req.op=="RUNTIME_START"){"서버 버전 변경이 진행 중입니다"}
         if(!readOnly){stopped();beforeMutation(req.mutationToken)}
         uploads.entries.removeIf { (_,u)->if(System.currentTimeMillis()-u.at>15*60*1000){u.temporary.deleteIfExists();true}else false }
-        if(!readOnly)recover()
+        if(readOnly)runCatching {removeOrphans()} else recover()
         val p=path(req.path)
         return when(req.op) {
             "MOD_SCAN" -> {
@@ -144,7 +156,7 @@ class RunnerWorkspace(private val base:Path,private val history:Path,private val
             "WRITE_CHUNK" -> {
                 val upload=uploads[req.uploadId] ?: error("업로드가 만료되었습니다");require(upload.path==req.path && req.offset==upload.bytes)
                 require(req.data!=null && req.data.length<=90000);val bytes=java.util.Base64.getDecoder().decode(req.data);require(bytes.size<=CHUNK && upload.bytes+bytes.size<=MAX)
-                Files.newOutputStream(upload.temporary,StandardOpenOption.APPEND).use {it.write(bytes)};upload.bytes+=bytes.size;mapOf("bytes" to upload.bytes)
+                Files.newOutputStream(upload.temporary,StandardOpenOption.APPEND).use {it.write(bytes)};upload.bytes+=bytes.size;upload.at=System.currentTimeMillis();mapOf("bytes" to upload.bytes)
             }
             "WRITE_COMMIT" -> {
                 val upload=uploads[req.uploadId] ?: error("업로드가 만료되었습니다");require(upload.path==req.path)

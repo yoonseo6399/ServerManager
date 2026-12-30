@@ -5,6 +5,7 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.*
 import org.springframework.web.socket.BinaryMessage
+import org.springframework.web.socket.CloseStatus
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketMessage
 import org.springframework.web.socket.WebSocketSession
@@ -13,6 +14,7 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.Collections
+import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class RunnerGatewayTest {
@@ -38,6 +40,59 @@ class RunnerGatewayTest {
             java.net.Socket("127.0.0.1",port).close()
             assertTrue(sent.isEmpty(),"Recovery must not send a start/stop command")
         }finally{gateway.completed(instance);gateway.closeDatagrams()}
+    }
+    private class Runner(val gateway:RunnerGateway,val session:WebSocketSession,val sent:MutableList<WebSocketMessage<*>>) {
+        fun report(message:RunnerMessage)=gateway.handleMessage(session,TextMessage(jacksonObjectMapper().writeValueAsString(message)))
+        fun data(stream:Int,bytes:ByteArray)=gateway.handleMessage(session,BinaryMessage(ByteBuffer.allocate(4+bytes.size).putInt(stream).put(bytes).flip()))
+        fun messages()=synchronized(sent){sent.toList()}.filterIsInstance<TextMessage>().map {jacksonObjectMapper().readValue<RunnerMessage>(it.payload)}
+    }
+    private fun runner(manager:ServerManager,registry:RunnerRegistry):Runner {
+        val session=mock(WebSocketSession::class.java);`when`(session.attributes).thenReturn(mutableMapOf<String,Any>("runnerId" to "runner"));`when`(session.isOpen).thenReturn(true)
+        val sent=Collections.synchronizedList(mutableListOf<WebSocketMessage<*>>());doAnswer {sent.add(it.arguments[0] as WebSocketMessage<*>);null}.`when`(session).sendMessage(any())
+        return Runner(RunnerGateway(registry,manager).also {it.afterConnectionEstablished(session)},session,sent)
+    }
+    @Test fun `a report about a server that no longer exists does not end the runner's session`() {
+        val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java)
+        `when`(registry.active("runner")).thenReturn(RunnerDevice("runner","fixture","MAC","user","key","now",version="0.4.10",allowedInstanceIds=setOf("a")))
+        `when`(manager.instance("deleted")).thenThrow(NoSuchElementException("deleted"))
+        val runner=runner(manager,registry)
+        try {
+            // Spring closes the connection of all servers when the handler throws.
+            runner.report(RunnerMessage("state","deleted","RUNNING","0.4.10",pid=42L))
+            runner.report(RunnerMessage("sable-status","deleted",detail="READY"))
+            runner.sent.clear();runner.report(RunnerMessage("heartbeat",version="0.4.10"))
+            assertEquals(listOf("heartbeat-ack"),runner.messages().map {it.type})
+        } finally {runner.gateway.closeDatagrams()}
+    }
+    @org.junit.jupiter.api.Timeout(30)
+    @Test fun `a player who stopped reading holds up neither other players nor control messages`() {
+        val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java);val port=ServerSocket(0).use {it.localPort}
+        val instance=Instance("a","test",loaderVersion="21.1.249",port=port,memoryMb=512,javaPath="java",runnerId="runner")
+        `when`(registry.active("runner")).thenReturn(RunnerDevice("runner","fixture","MAC","user","key","now",version="0.4.10",allowedInstanceIds=setOf("a")));`when`(registry.online("runner")).thenReturn(true)
+        val runner=runner(manager,registry);val sockets=mutableListOf<Socket>()
+        fun join(count:Int):Int {
+            sockets.add(Socket("127.0.0.1",port).also {it.soTimeout=5000})
+            val end=System.nanoTime()+5_000_000_000L
+            while(true) {
+                val opened=runner.messages().filter {it.type=="open"}
+                if(opened.size==count)return opened.last().streamId!!.also {runner.report(RunnerMessage("opened","a",streamId=it))}
+                assertTrue(System.nanoTime()<end,"the player's stream was not opened");Thread.sleep(10)
+            }
+        }
+        try {
+            runner.gateway.start(instance)
+            val stuck=join(1);val fine=join(2);runner.sent.clear()
+            val finished=java.util.concurrent.CountDownLatch(1)
+            kotlin.concurrent.thread(isDaemon=true) {
+                repeat(256){runner.data(stuck,ByteArray(64*1024))} // 16 MiB for a player who takes none of it.
+                runner.data(fine,"hello".toByteArray());runner.report(RunnerMessage("heartbeat",version="0.4.10"));finished.countDown()
+            }
+            assertTrue(finished.await(8,java.util.concurrent.TimeUnit.SECONDS),"the runner's connection waits for the stuck player")
+            assertEquals("hello",String(sockets[1].getInputStream().readNBytes(5)));assertTrue(runner.messages().any {it.type=="heartbeat-ack"})
+            // The reason of a kick arrives although the game closes the stream right after sending it.
+            runner.data(fine,"kicked".toByteArray());runner.report(RunnerMessage("closed","a",streamId=fine))
+            assertEquals("kicked",String(sockets[1].getInputStream().readAllBytes()))
+        } finally {sockets.forEach {runCatching {it.close()}};runner.gateway.completed(instance);runner.gateway.closeDatagrams()}
     }
     @Test fun `heartbeat replies keep long uploads alive and stale sessions cannot renew them`() {
         val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java)
@@ -68,6 +123,21 @@ class RunnerGatewayTest {
         gateway.afterConnectionEstablished(session);assertEquals(12,gateway.workspace(instance,WorkspaceRequest("STAT",instance,"test.txt")).path("size").asInt())
         `when`(registry.active("runner")).thenReturn(device.copy(allowedInstanceIds=emptySet()));assertFails {gateway.workspace(instance,WorkspaceRequest("STAT",instance,"test.txt"))}
     }
+    @Test fun `what was asked over a lost or replaced connection ends at once`() {
+        val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java);val instance=Instance("a","test",loaderVersion="21.1.249",port=25565,memoryMb=512,javaPath="java",runnerId="runner",fileSyncEnabled=false)
+        `when`(registry.active("runner")).thenReturn(RunnerDevice("runner","fixture","MAC","user","key","now",version="0.4.5",allowedInstanceIds=setOf("a")));`when`(registry.online("runner")).thenReturn(true)
+        val gateway=RunnerGateway(registry,manager);val received=java.util.concurrent.LinkedBlockingQueue<WebSocketSession>()
+        fun session()=mock(WebSocketSession::class.java).also {s->
+            `when`(s.attributes).thenReturn(mutableMapOf<String,Any>("runnerId" to "runner"));`when`(s.isOpen).thenReturn(true)
+            doAnswer {if("\"type\":\"workspace\"" in (it.arguments[0] as TextMessage).payload)received.add(s);null}.`when`(s).sendMessage(any())
+        }
+        fun ask()=java.util.concurrent.CompletableFuture.supplyAsync {runCatching {gateway.workspace(instance,WorkspaceRequest("STAT",instance,"test.txt"))}.exceptionOrNull()}
+        val first=session();gateway.afterConnectionEstablished(first);val lost=ask();assertSame(first,received.poll(3,TimeUnit.SECONDS))
+        // The runner noticed first and is back already. Its new connection knows nothing of the question.
+        val second=session();gateway.afterConnectionEstablished(second);assertIs<RunnerUnavailable>(lost.get(3,TimeUnit.SECONDS))
+        val closed=ask();assertSame(second,received.poll(3,TimeUnit.SECONDS));gateway.afterConnectionClosed(second,CloseStatus.SERVER_ERROR)
+        assertIs<RunnerUnavailable>(closed.get(3,TimeUnit.SECONDS));assertIs<RunnerUnavailable>(ask().get(3,TimeUnit.SECONDS))
+    }
     @Test fun `remote update commands use current signed session and reject legacy runners`() {
         val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java)
         val device=RunnerDevice("runner","fixture","MAC","user","key","now",version="0.4.4")
@@ -84,6 +154,10 @@ class RunnerGatewayTest {
         sent.clear();assertTrue(gateway.requestUpdate("runner",false,"0.7.0-beta.2",true))
         val beta=jacksonObjectMapper().readValue<RunnerMessage>((sent.single() as TextMessage).payload)
         assertEquals("0.7.0-beta.2",beta.command);assertEquals("BETA_OK",beta.state)
+        sent.clear();assertTrue(gateway.retryVerified("runner","0.7.0-beta.59",true,false))
+        val retry=jacksonObjectMapper().readValue<RunnerMessage>((sent.single() as TextMessage).payload)
+        assertEquals("retry-verified-update",retry.type);assertEquals("WHEN_IDLE",retry.detail)
+        assertEquals("0.7.0-beta.59",retry.command);assertEquals("BETA_OK",retry.state)
         sent.clear();assertTrue(gateway.requestUpdate("runner",false,"0.6.2",false,true))
         val rollback=jacksonObjectMapper().readValue<RunnerMessage>((sent.single() as TextMessage).payload)
         assertEquals("0.6.2",rollback.command);assertEquals("STABLE_ROLLBACK",rollback.state)
@@ -197,6 +271,32 @@ class RunnerGatewayTest {
                 Socket("127.0.0.1",port).use {unknown->unknown.soTimeout=3000;unknown.getOutputStream().write(GameNetworkTest().handshake("unknown.server.example.com"));assertEquals(-1,unknown.getInputStream().read())}
             } }
         } finally {gateway.completed(alpha);gateway.completed(beta)}
+    }
+    @Test fun `a server whose players were just disconnected can be started again at once`() {
+        for(shared in listOf(true,false)) {
+            val port=ServerSocket(0).use {it.localPort};val registry=mock(RunnerRegistry::class.java);val network=mock(GameNetwork::class.java);val mapper=jacksonObjectMapper()
+            `when`(network.config()).thenReturn(GameNetworkConfig(enabled=shared,port=port,baseDomain="server.example.com"));`when`(network.resolve("alpha.server.example.com")).thenReturn("alpha")
+            `when`(registry.active("runner")).thenReturn(RunnerDevice("runner","fixture","MAC","user","key","now",version="0.7.0",allowedInstanceIds=setOf("alpha")));`when`(registry.online("runner")).thenReturn(true)
+            val opened=java.util.concurrent.LinkedBlockingQueue<Int>();val received=java.util.concurrent.LinkedBlockingQueue<Int>();val session=mock(WebSocketSession::class.java)
+            `when`(session.attributes).thenReturn(mutableMapOf<String,Any>("runnerId" to "runner"));`when`(session.isOpen).thenReturn(true)
+            doAnswer {when(val m=it.arguments[0]) {is TextMessage->mapper.readValue<RunnerMessage>(m.payload).takeIf {it.type=="open"}?.let {opened.add(it.streamId!!)};is BinaryMessage->received.add(m.payload.asReadOnlyBuffer().int)};null}.`when`(session).sendMessage(any())
+            val gateway=RunnerGateway(registry,mock(ServerManager::class.java),network);gateway.afterConnectionEstablished(session)
+            val alpha=Instance("alpha","Alpha",loaderVersion="21.1.249",port=port,memoryMb=512,javaPath="java",runnerId="runner")
+            fun join()=Socket("127.0.0.1",port).also {
+                it.soTimeout=3000;it.getOutputStream().write(GameNetworkTest().handshake("alpha.server.example.com"));val stream=assertNotNull(opened.poll(3,TimeUnit.SECONDS),"the player reaches the runner")
+                gateway.handleMessage(session,TextMessage(mapper.writeValueAsString(RunnerMessage("opened",streamId=stream))));assertEquals(stream,received.poll(3,TimeUnit.SECONDS))
+            }
+            try {
+                gateway.start(alpha)
+                join().use {player->gateway.completed(alpha);assertEquals(-1,player.getInputStream().read())}
+                gateway.start(alpha);join().close();gateway.completed(alpha)
+                // A port that another program serves must still be reported, even if that program serves only this computer.
+                ServerSocket().use {other->
+                    other.reuseAddress=true;other.bind(java.net.InetSocketAddress("127.0.0.1",port))
+                    assertTrue(assertFailsWith<IllegalStateException> {gateway.start(alpha)}.message!!.contains("$port"))
+                }
+            } finally {gateway.completed(alpha)}
+        }
     }
     @Test fun `public game socket relays bytes to and from authorized runner`() {
         val port=ServerSocket(0).use { it.localPort }

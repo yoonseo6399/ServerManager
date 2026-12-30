@@ -2,7 +2,6 @@ package local.servermanager
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.stereotype.Service
 import org.springframework.scheduling.annotation.Scheduled
@@ -73,7 +72,7 @@ class GameNetworkStore(private val directory:Path) {
     init {
         require(!Files.isSymbolicLink(directory) && !Files.isSymbolicLink(file) && !Files.isSymbolicLink(key))
         directory.createDirectories();Files.setPosixFilePermissions(directory,PosixFilePermissions.fromString("rwx------"))
-        disk=if(file.exists())mapper.readValue(file.readText()) else GameNetworkDisk()
+        disk=mapper.loadOptional(file,"게임 주소·공유 포트") {GameNetworkDisk()}
     }
     @Synchronized fun view()=GameNetworkView(disk.config,disk.revision,disk.encryptedToken!=null)
     @Synchronized fun config()=disk.config
@@ -157,10 +156,12 @@ class GameNetwork(private val manager:ServerManager,private val runners:RunnerRe
     @Volatile private var lastSnapshot=""
     @Volatile private var lastAttempt=0L
     @Volatile var relayMessage="중앙 Mac 중계"
+    internal var dns:(String,String)->CloudflareDns={token,zone->CloudflareDns(token,zone)}
     fun config()=store.config()
     /** Per-server DNS target (HUB → central relay, DIRECT → that runner); null = [GameNetworkConfig.targetHost]. Set by the relay gateway. */
     @Volatile var targetFor:(Instance)->String? = {null}
-    fun ids()=manager.list().map { (it["config"] as Instance).id }.toSet()
+    /** Servers that could not be loaded keep their address and DNS records; only deleted servers lose them. */
+    fun ids()=manager.list().map { (it["config"] as Instance).id }.toSet()+manager.unreadableServers().keys
     fun address(id:String):String?=config().takeIf { it.enabled }?.let { GameDomains.hostname(it,id) }
     fun resolve(host:String):String?=GameDomains.resolve(config(),ids(),host)
     fun removeInstance(id:String) {store.removeInstance(id,ids());lastSnapshot="";lastAttempt=0}
@@ -172,7 +173,7 @@ class GameNetwork(private val manager:ServerManager,private val runners:RunnerRe
         if(!force && System.currentTimeMillis()-lastAttempt<60000)return
         lastAttempt=System.currentTimeMillis()
         try {
-            val client=CloudflareDns(store.token() ?: error("Cloudflare 토큰이 없습니다"),config.zoneId)
+            val client=dns(store.token() ?: error("Cloudflare 토큰이 없습니다"),config.zoneId)
             fun publicIpv4(host:String)=java.net.InetAddress.getAllByName(host).firstOrNull { it is java.net.Inet4Address && !it.isAnyLocalAddress && !it.isLoopbackAddress && !it.isSiteLocalAddress && !it.isLinkLocalAddress }?.hostAddress
             val instances=manager.list().map {it["config"] as Instance}.filter {it.id in ids}
             val hostOf=instances.associate {it.id to (targetFor(it)?.ifBlank {null} ?: config.targetHost)}
@@ -181,15 +182,23 @@ class GameNetwork(private val manager:ServerManager,private val runners:RunnerRe
             val snapshot=revision.toString()+hostOf.entries.sortedBy {it.key}.joinToString {"${it.key}=${resolved[it.value]}"}
             if(!force && snapshot==lastSnapshot)return
             val names=ids.associateWith { GameDomains.hostname(config,it) }
+            fun unchanged()=check(store.view().revision==revision) { "설정 변경으로 이전 DNS 작업을 중단했습니다" }
+            val rejected=mutableListOf<String>()
             names.forEach { (id,name)->
                 // Unresolvable targets keep their current record instead of pointing players at a wrong machine.
                 val address=hostOf[id]?.let {resolved[it]} ?: return@forEach
-                check(store.view().revision==revision) { "설정 변경으로 이전 DNS 작업을 중단했습니다" }
-                client.upsert(name,"A",address,tag=store.ownerTag()+id+":A")
-                check(store.view().revision==revision) { "설정 변경으로 이전 DNS 작업을 중단했습니다" }
-                client.upsert("_minecraft._tcp.$name","SRV",null,mapOf("priority" to 0,"weight" to 5,"port" to config.port,"target" to name),store.ownerTag()+id+":SRV")
+                unchanged()
+                // A record of the user's own under one server's name must not keep the other servers from getting their address.
+                try {
+                    client.upsert(name,"A",address,tag=store.ownerTag()+id+":A")
+                    if(store.view().revision==revision)client.upsert("_minecraft._tcp.$name","SRV",null,mapOf("priority" to 0,"weight" to 5,"port" to config.port,"target" to name),store.ownerTag()+id+":SRV")
+                } catch(e:Exception) {rejected+=(e.message ?: e.javaClass.simpleName).take(200)}
             }
-            check(store.view().revision==revision) { "설정 변경으로 이전 DNS 작업을 중단했습니다" }
+            unchanged()
+            if(rejected.isNotEmpty()) {
+                // The remaining records are tried again in a minute; nothing is pruned from an incomplete picture.
+                lastSnapshot="";dnsMessage="${names.size-failed.size-rejected.size}개 완료 · DNS를 반영하지 못한 주소 ${rejected.size}개: ${rejected.distinct().take(3).joinToString()}";return
+            }
             client.prune(names.values.flatMap {listOf(it,"_minecraft._tcp.$it")}.toSet(),store.ownerTag()) {store.view().revision==revision}
             lastSnapshot=if(failed.isEmpty())snapshot else ""
             dnsMessage=if(failed.isEmpty())"${names.size}개 게임 주소의 DNS·SRV 확인 완료" else "${names.size-failed.size}개 완료 · 공인 IPv4를 찾지 못한 대상: ${failed.values.distinct().joinToString()} (해당 서버 레코드는 유지)"

@@ -12,6 +12,7 @@ import net.dv8tion.jda.api.events.guild.GuildJoinEvent
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent
 import net.dv8tion.jda.api.events.interaction.command.CommandAutoCompleteInteractionEvent
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent
+import net.dv8tion.jda.api.exceptions.InvalidTokenException
 import net.dv8tion.jda.api.hooks.ListenerAdapter
 import net.dv8tion.jda.api.requests.GatewayIntent
 import net.dv8tion.jda.api.utils.cache.CacheFlag
@@ -26,6 +27,7 @@ import org.springframework.web.server.ResponseStatusException
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.read
 
@@ -37,9 +39,13 @@ class DiscordBot(private val manager:ServerManager, private val audit:AuditLog, 
     private val settings=DiscordSettingsStore(control.dataRoot.resolve("security/discord"))
     private val moduleSettings=DiscordModuleSettings(control.dataRoot.resolve("security/discord"))
     private fun featureConfig(id:String)=view().config.let {it.copy(enabled=it.enabled && moduleSettings.enabled(id))}
-    private val lifecycle=Executors.newSingleThreadExecutor()
+    private val lifecycle=Executors.newSingleThreadScheduledExecutor()
     private val generation=AtomicLong()
     @Volatile private var client:JDA?=null
+    internal val collaboration=JdaCollaboration(
+        {client?.takeIf {view().config.enabled}},
+        {id->view().config.alerts.any {it.panel && it.channelId==id}}
+    )
     private val codeAgent=DiscordCodeAgent({featureConfig("ai")},{client},{AgentApiKeyStore(control.dataRoot.resolve("security/agent")).read()},control.dataRoot.resolve("security/agent"))
     private val assistantCommands=if(assistant!=null && assistantIdentity!=null)DiscordAssistant(assistant,assistantIdentity,{featureConfig("assistant")},{client},assistantGoogle) else null
     private val projectAgent=assistantIdentity?.let {identity->DiscordProjectAgent(control.dataRoot.resolve("security/agent"),identity,{featureConfig("agent")},{client},{actor->assistant?.engine?.policy(actor)?.roots.orEmpty()})}
@@ -93,7 +99,12 @@ class DiscordBot(private val manager:ServerManager, private val audit:AuditLog, 
         return next
     }
     @EventListener(ApplicationReadyEvent::class) fun ready() { connect() }
-    @Synchronized fun connect() {
+    @Synchronized fun connect() { connect(0) }
+    internal var firstRetryMillis=10_000L
+    /** Wait before the next attempt, or null when only a person can help. */
+    internal fun retryMillis(failure:Exception,failures:Int):Long? = if(failure is InvalidTokenException)null else minOf(firstRetryMillis shl minOf(failures,5),300_000L)
+    /** [failures] counts attempts in a row that did not reach Discord, for example right after the computer started. */
+    @Synchronized private fun connect(failures:Int) {
         val epoch=generation.incrementAndGet()
         // Invalidate old callbacks immediately. Network shutdown/login stays off the request thread.
         val old=client;client=null
@@ -105,7 +116,7 @@ class DiscordBot(private val manager:ServerManager, private val audit:AuditLog, 
             if(epoch!=generation.get() || !view().config.enabled) return@submit
             try {
                 val token=settings.token() ?: error("missing token")
-                val intents=mutableListOf(GatewayIntent.GUILD_VOICE_STATES,GatewayIntent.GUILD_MESSAGES)
+                val intents=mutableListOf(GatewayIntent.GUILD_VOICE_STATES,GatewayIntent.GUILD_MESSAGES,GatewayIntent.DIRECT_MESSAGES)
                 if(DiscordMusicGateway.messageContentAllowed(token))intents.add(GatewayIntent.MESSAGE_CONTENT)
                 val builder=JDABuilder.createLight(token,intents).enableCache(CacheFlag.VOICE_STATE)
                     .setMemberCachePolicy(net.dv8tion.jda.api.utils.MemberCachePolicy.VOICE)
@@ -117,8 +128,14 @@ class DiscordBot(private val manager:ServerManager, private val audit:AuditLog, 
                 }.getOrDefault(false)
                 val next=builder.build()
                 synchronized(this) { if(epoch==generation.get()) client=next else next.shutdownNow() }
-            } catch (_:Exception) {
-                if(epoch==generation.get()) { connecting=false;message="연결하지 못했습니다. 봇 토큰과 인터넷 연결을 확인한 뒤 다시 연결하세요." }
+            } catch (e:Exception) {
+                val retry=if(runCatching {settings.token()}.getOrNull()==null)null else retryMillis(e,failures)
+                synchronized(this) { if(epoch==generation.get()) {
+                    connecting=false
+                    message=if(retry==null)"연결하지 못했습니다. 봇 토큰과 인터넷 연결을 확인한 뒤 다시 연결하세요." else "연결하지 못했습니다. 인터넷 연결을 확인하세요. ${(retry+999)/1000}초 뒤 자동으로 다시 시도합니다."
+                    // Saving, reconnecting by hand and closing all raise the generation, which ends this row of attempts.
+                    if(retry!=null)lifecycle.schedule({synchronized(this) {if(epoch==generation.get())connect(failures+1)}},retry,TimeUnit.MILLISECONDS)
+                } }
             }
         }
     }
@@ -130,7 +147,7 @@ class DiscordBot(private val manager:ServerManager, private val audit:AuditLog, 
     override fun onStatusChange(event:StatusChangeEvent) {
         if(event.jda!==client) return
         if(event.newStatus==JDA.Status.SHUTDOWN) { runCatching { modules.disconnect() };connecting=false;message="Discord 연결이 종료되었습니다. 토큰과 네트워크를 확인한 뒤 다시 연결하세요." }
-        else if(event.newStatus==JDA.Status.CONNECTED) { connecting=false;message="Discord에 연결되었습니다." }
+        else if(event.newStatus==JDA.Status.CONNECTED) { collaboration.reconnected();connecting=false;message="Discord에 연결되었습니다." }
     }
     override fun onGuildJoin(event:GuildJoinEvent) { if(event.jda===client) registerCommands(event.jda) }
     override fun onGuildVoiceUpdate(event:net.dv8tion.jda.api.events.guild.voice.GuildVoiceUpdateEvent) {if(event.jda===client)modules.voiceState(event)}
@@ -157,6 +174,8 @@ class DiscordBot(private val manager:ServerManager, private val audit:AuditLog, 
         modules.select(event)
     }
     override fun onMessageReceived(event:net.dv8tion.jda.api.events.message.MessageReceivedEvent) {
+        if(event.jda===client) runCatching {collaboration.incoming(event.message)}
+        if(!event.isFromGuild) return
         modules.message(event)
     }
     fun choices(guild:String?,roles:Set<String>,start:Boolean,query:String)=minecraft.choices(guild,roles,start,query)

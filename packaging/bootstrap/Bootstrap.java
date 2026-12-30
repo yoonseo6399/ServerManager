@@ -43,6 +43,8 @@ public class Bootstrap {
   if(chosen==null){Process p=new ProcessBuilder("/usr/bin/osascript",resources.resolve("choose-profile.applescript").toString(),home.resolve("data").toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();chosen=new String(p.getInputStream().readAllBytes()).trim();if(p.waitFor()!=0||chosen.isEmpty())throw new IOException("프로필 폴더 선택을 취소했습니다.");}
   atomic(home.resolve("data-location.txt"),validateData(chosen).toString()+"\n");
  }
+ /** The supervisor has no window and no log of its own; its remarks belong next to the output of the manager. */
+ static void note(String text){try{Files.writeString(home.resolve("logs/app.log"),java.time.Instant.now()+" [Bootstrap] "+text+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);}catch(IOException ignored){}}
  static void stopChild(){Process p=child;if(p!=null&&p.isAlive()){p.destroy();try{p.waitFor();}catch(InterruptedException ignored){Thread.currentThread().interrupt();}}}
  public static void main(String[] argv)throws Exception {
   try { run(argv); } catch(Exception e) { System.err.println(e.getMessage());if(!List.of(argv).contains("--service"))new ProcessBuilder("/usr/bin/osascript","-e","on run argv\ndisplay alert \"Server Manager\" message (item 1 of argv)\nend run",e.getMessage()==null?"앱 실행 실패":e.getMessage()).start().waitFor();System.exit(1); }
@@ -76,10 +78,21 @@ public class Bootstrap {
      boolean healthy=Files.exists(ready);Files.deleteIfExists(ready);
      if(!healthy){stopChild();if(!active.equals(bundled)&&!rolledBack){atomic(home.resolve("failed-update-version.txt"),active);atomic(home.resolve("update-error.txt"),"새 버전이 시작되지 않아 이전 버전으로 복구했습니다.");active=text(updates.resolve("previous.txt"),bundled);activate(active);rolledBack=true;continue;}throw new IllegalStateException("앱을 시작하지 못했습니다. "+home.resolve("logs/app.log"));}
      if(!service){if(Files.exists(data.resolve("security/setup-code.txt")))new ProcessBuilder("/usr/bin/open","-t",data.resolve("security/setup-code.txt").toString()).start();openBrowser(config);service=true;}
-     int code=child.waitFor();child=null;if(code!=75)return;
-     String pending=text(updates.resolve("pending.txt"),active);
-     if(compare(pending,active)>0 || approvedRollback(pending,active)){verified(pending);atomic(updates.resolve("previous.txt"),active);active=pending;activate(active);Files.deleteIfExists(updates.resolve("pending.txt"));Files.deleteIfExists(updates.resolve("rollback-approved.txt"));rolledBack=false;}
-     Path pendingData=home.resolve("pending-data-location.txt");if(Files.exists(pendingData)){String next=Files.readString(pendingData).trim();atomic(home.resolve("data-location.txt"),validateData(next).toString()+"\n");Files.delete(pendingData);}
+     int code=child.waitFor();child=null;
+     if(code!=75){
+      // A regular end, Ctrl+C and a stop signal are somebody's wish. After a crash nobody else would start the manager again.
+      if(code==0||code==130||code==143)return;
+      note("관리 웹이 비정상 종료되어(코드 "+code+") 10초 뒤 다시 시작합니다.");Thread.sleep(10000);continue;
+     }
+     // Whatever is wrong with the package or the folder that should be used next, the manager goes on with the present one instead of staying
+     // offline. The request is dropped, because it would otherwise fail again at every restart.
+     try{
+      String pending=text(updates.resolve("pending.txt"),active);
+      if(compare(pending,active)>0 || approvedRollback(pending,active)){verified(pending);atomic(updates.resolve("previous.txt"),active);activate(pending);active=pending;Files.deleteIfExists(updates.resolve("pending.txt"));Files.deleteIfExists(updates.resolve("rollback-approved.txt"));rolledBack=false;}
+     }catch(Exception e){note("업데이트를 적용하지 못해 "+active+" 버전으로 계속합니다. "+e);Files.deleteIfExists(updates.resolve("pending.txt"));atomic(home.resolve("update-error.txt"),String.valueOf(e.getMessage()));}
+     Path pendingData=home.resolve("pending-data-location.txt");
+     try{if(Files.exists(pendingData)){String next=Files.readString(pendingData).trim();atomic(home.resolve("data-location.txt"),validateData(next).toString()+"\n");Files.delete(pendingData);}}
+     catch(Exception e){note("저장 위치를 바꾸지 못해 이전 위치로 계속합니다. "+e);Files.deleteIfExists(pendingData);}
     }
    }
   }

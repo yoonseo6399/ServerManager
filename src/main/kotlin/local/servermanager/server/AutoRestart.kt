@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import jakarta.annotation.PreDestroy
 import org.springframework.stereotype.Service
 import org.springframework.scheduling.annotation.Scheduled
@@ -45,12 +44,12 @@ class AutoRestart(private val manager:ServerManager,private val desktop:DesktopL
     }}
     init {manager.attachAutoRestartStatus(::status)}
     private fun policy(id:String)=policies.computeIfAbsent(id) {
-        val path=manager.root.resolve(id).resolve("auto-restart.json")
-        if(path.exists())mapper.readValue(path.readText()) else AutoRestartPolicy()
+        mapper.readSaved<AutoRestartPolicy>(manager.root.resolve(id).resolve("auto-restart.json")) {
+            messages[id]="설정 파일이 손상되어 자동 재시작을 꺼 두었습니다. 설정을 다시 저장하세요."
+        } ?: AutoRestartPolicy()
     }
     private fun budget(id:String)=budgets.computeIfAbsent(id) {
-        val path=manager.root.resolve(id).resolve("auto-restart-attempts.json")
-        RestartBudget(if(path.exists())mapper.readValue<List<Long>>(path.readText()).takeLast(3) else emptyList())
+        RestartBudget(mapper.readSaved<List<Long>>(manager.root.resolve(id).resolve("auto-restart-attempts.json")) {}.orEmpty().takeLast(3))
     }
     fun status(id:String):AutoRestartStatus {
         val r=manager.runtime(id);val policy=policy(id);val p=pending[id];val now=System.currentTimeMillis()

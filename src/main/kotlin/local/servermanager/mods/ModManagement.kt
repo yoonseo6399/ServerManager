@@ -207,7 +207,7 @@ class ModManagement(private val manager:ServerManager,private val catalog:Modrin
         props.setProperty("level-name","sm-debug-${s.id.take(8)}-${trial.number}")
         propsFile.outputStream().use {props.store(it,"Isolated manual mod test; original worlds are untouched")}
         // Logs of previous completed trials are retained separately; this trial starts clean.
-        server.resolve("logs").toFile().deleteRecursively();server.resolve("crash-reports").toFile().deleteRecursively();home.resolve("console.log").deleteIfExists()
+        server.resolve("logs").deleteTree();server.resolve("crash-reports").deleteTree();home.resolve("console.log").deleteIfExists()
         synchronized(manager.runtime(id)){manager.runtime(id).events.clear()}
         s.phase="READY";save(id,s)
     }

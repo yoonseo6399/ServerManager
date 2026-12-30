@@ -1,9 +1,10 @@
 import {test,expect,type Page} from '@playwright/test';
+import {fallback} from '../test-fallback';
 async function fixture(page:Page,state='STOPPED'){
  page.on('pageerror',error=>{console.error('runtime fixture page error:',error.stack||error.message);});
  const requests:any[]=[],settingsRequests:any[]=[];let current={minecraft:'1.21.1',loaderVersion:'21.1.264'},job:any=null,polls=0;
  await page.route('**/api/**',async route=>{
-  const r=route.request(),url=new URL(r.url()),path=url.pathname;let body:any={};
+  const r=route.request(),url=new URL(r.url()),path=url.pathname;let body:any=fallback(path);
   if(path==='/api/auth/session')body={appVersion:'fixture',user:{id:'owner',name:'Owner',owner:true,permissions:{}},csrf:'fixture',origin:url.origin,setupRequired:false};
   else if(path==='/api/instances')body=[{config:{id:'test',name:'Version fixture',loader:'NeoForge',...current,port:25565,memoryMb:1024,javaPath:'/java',runnerId:'runner'},state,pid:state==='RUNNING'?123:null}];
   else if(path==='/api/instances/test'&&r.method()==='PUT'){settingsRequests.push(r.postDataJSON());}

@@ -1,0 +1,9 @@
+.collab{border-block:1px solid var(--border,#303b47);margin:24px 0;padding:20px 0;overflow-wrap:anywhere}
+.discord-settings .collab h3{margin:0 auto 0 0}
+.collab small{display:block;color:var(--muted,#a2b1c1);margin-top:5px}
+.collab-list{max-height:330px;overflow:auto;border:1px solid var(--border,#303b47);border-radius:10px}
+.collab-row{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(105px,auto);align-items:center;gap:12px;padding:14px}
+.collab-row+.collab-row{border-top:1px solid var(--border,#303b47)}
+.collab-threads{grid-column:1/-1;display:grid;gap:6px}
+.collab input:not([type=checkbox]){min-width:0;width:100%}
+@media(max-width:600px){.collab-row{grid-template-columns:1fr 1fr}.collab-row>span{grid-column:1/-1}}

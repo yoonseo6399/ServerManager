@@ -1,6 +1,7 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito.*
@@ -59,8 +60,8 @@ class LiveRunnerOperationsTest {
         val lock=Any();field<MutableMap<String,Any>>(agent,"operationLocks")[cfg.id]=lock
         val entered=CountDownLatch(1);val release=CountDownLatch(1);val pool=Executors.newSingleThreadExecutor()
         pool.submit {synchronized(lock){entered.countDown();release.await(5,TimeUnit.SECONDS)}}
-        val method=RunnerAgent::class.java.getDeclaredMethod("workspace",String::class.java,String::class.java,String::class.java).also {it.isAccessible=true}
-        fun call(request:WorkspaceRequest):com.fasterxml.jackson.databind.JsonNode {method.invoke(agent,cfg.id,"request",mapper.writeValueAsString(request));return mapper.readTree(messages.last {it.contains("workspace-result")})}
+        val method=RunnerAgent::class.java.getDeclaredMethod("workspace",String::class.java,String::class.java,String::class.java,Function0::class.java).also {it.isAccessible=true}
+        fun call(request:WorkspaceRequest):com.fasterxml.jackson.databind.JsonNode {method.invoke(agent,cfg.id,"request",mapper.writeValueAsString(request),{true});return mapper.readTree(messages.last {it.contains("workspace-result")})}
         try {
             assertTrue(entered.await(2,TimeUnit.SECONDS));val start=System.nanoTime()
             val response=call(WorkspaceRequest("STAT",cfg,"live.txt"));assertEquals("OK",response.path("state").asText());assertTrue(System.nanoTime()-start<TimeUnit.SECONDS.toNanos(2))
@@ -78,10 +79,10 @@ class LiveRunnerOperationsTest {
         val agent=RunnerAgent(home,RunnerIdentity("https://localhost:1","runner","fixture","unused","MAC"),supervisedRestart=true)
         agent.restartProcess={}
         field<MutableMap<String,RunnerWorkspace>>(agent,"workspaces")[cfg.id]=workspace
-        val method=RunnerAgent::class.java.getDeclaredMethod("workspace",String::class.java,String::class.java,String::class.java).also {it.isAccessible=true}
+        val method=RunnerAgent::class.java.getDeclaredMethod("workspace",String::class.java,String::class.java,String::class.java,Function0::class.java).also {it.isAccessible=true}
         val pool=Executors.newSingleThreadExecutor()
         try {
-            val write=pool.submit {method.invoke(agent,cfg.id,"write",mapper.writeValueAsString(WorkspaceRequest("MKDIR",cfg,"new-folder")))}
+            val write=pool.submit {method.invoke(agent,cfg.id,"write",mapper.writeValueAsString(WorkspaceRequest("MKDIR",cfg,"new-folder")),{true})}
             assertTrue(entered.await(3,TimeUnit.SECONDS));assertEquals("SERVER_PREPARING",agent.restartRequested("do-not-interrupt-file-change"))
             release.countDown();write.get(5,TimeUnit.SECONDS);assertTrue(base.resolve("new-folder").isDirectory())
         }finally{release.countDown();pool.shutdownNow();agent.shutdownGracefully()}
@@ -91,6 +92,23 @@ class LiveRunnerOperationsTest {
         manager.instance(cfg.id).runnerId="runner";manager.runtime(cfg.id).state="STOPPED"
         val controller=mock(RemoteController::class.java);`when`(controller.supportsLiveFiles(manager.instance(cfg.id))).thenReturn(true);manager.attachRemoteController(controller)
         try{action(manager,manager.instance(cfg.id))}finally{manager.shutdown();manager.root.resolve(cfg.id).toFile().deleteRecursively()}
+    }
+    @Test fun `web start creates no lease before recovered host exit clears`()=managerFixture {manager,cfg->
+        val base=manager.root.resolve(cfg.id);val diag=base.resolve("host-exit-diagnostic.json")
+        fun mark(reason:String)=atomicText(diag,mapper.writeValueAsString(HostedExitDiagnostic("runner",reason)))
+        val actor=StartActor("WEB","fixture")
+        mark("HOST_EXIT_MISSING_PROOF")
+        assertFailsWith<IllegalStateException> {manager.startAs(cfg.id,actor)}
+        assertFalse(base.resolve("remote-lease").exists())
+        mark("HOST_EXIT_LOCAL_PENDING")
+        val pool=Executors.newSingleThreadExecutor()
+        try {
+            val start=pool.submit {manager.startAs(cfg.id,actor)}
+            assertFailsWith<TimeoutException>{start.get(250,TimeUnit.MILLISECONDS)}
+            assertFalse(base.resolve("remote-lease").exists())
+            diag.deleteIfExists();start.get(3,TimeUnit.SECONDS)
+            assertTrue(base.resolve("remote-lease").exists())
+        }finally {pool.shutdownNow()}
     }
     private fun generation(n:Int)="%019d-%s".format(n,UUID.randomUUID())
     @Test fun `old completion and repeated ready cannot stop new game or clear its lease`()=managerFixture {manager,cfg->
@@ -106,6 +124,137 @@ class LiveRunnerOperationsTest {
         assertEquals("RUNNING",manager.runtime(cfg.id).state);assertEquals(9876,manager.runtime(cfg.id).remotePid);assertEquals(nextToken,root.resolve("remote-run").readText());assertTrue(root.resolve("remote-lease").exists())
         assertFails {manager.snapshotReady(cfg.id,"runner",SnapshotReady(generation(2),token,null,null))}
         assertFails {manager.snapshotCommitted(cfg.id,"other",ready.generation)}
+    }
+    @Test fun `exact stopped host exit survives controller loss and requires matching manager committed copy`()=managerFixture {manager,cfg->
+        val home=temp.resolve("exact-host");val game=temp.resolve("exact-game").createDirectory();val other=temp.resolve("other-game").createDirectory()
+        GameHostService(home,"fixture").use {host->
+            assertTrue(host.start())
+            val command:(Path)->List<String> = {dir->listOf(fixtureJava,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",dir.toString())}
+            manager.start(cfg.id);val base=manager.root.resolve(cfg.id);val token=base.resolve("remote-run").readText()
+            val first=GameHostClient.connect(home,"prior-controller")
+            val stopped=first.start(cfg.id,command(game),game,System.getenv()).process
+            val live=first.start("unrelated",command(other),other,System.getenv()).process
+            val pid=stopped.pid()
+            try {
+                first.stop(cfg.id,pid);assertTrue(stopped.waitFor(10,TimeUnit.SECONDS));val row=first.status().single {it.id==cfg.id}
+                val proof=HostedExitProof(cfg.id,row.pid,row.startMillis,row.exitCode!!,token);assertTrue(proof.matches(row))
+                first.close() // real lost acknowledgement: host record persists, no ack was sent
+                val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);while(host.controllerAttached()){check(System.nanoTime()<deadline);Thread.sleep(25)}
+                HostedGames(home,"replacement-controller",{false}).use {linked->
+                    val next=linked.connection()!!
+                    assertTrue(proof.matches(next.status().single {it.id==cfg.id}));assertTrue(next.status().single {it.id=="unrelated"}.alive)
+                    val ready=SnapshotReady(generation(1),token,RunnerExitReport(row.exitCode),null,hostExit=proof)
+                    manager.snapshotReady(cfg.id,"runner",ready);assertFalse(manager.confirmHostedExit(cfg.id,"runner",proof))
+                    assertFails {next.start(cfg.id,command(game),game,System.getenv())}
+                    assertFails {next.ackExactExit(cfg.id,pid,row.startMillis+1,row.exitCode!!)}
+                    manager.snapshotCommitted(cfg.id,"runner",ready.generation)
+                    assertFalse(manager.confirmHostedExit(cfg.id,"runner",proof.copy(startMillis=proof.startMillis+1)))
+                    assertFalse(manager.confirmHostedExit(cfg.id,"runner",proof.copy(runToken=UUID.randomUUID().toString())))
+                    assertTrue(manager.confirmHostedExit(cfg.id,"runner",proof))
+                    val local=home.resolve("instances/"+cfg.id).createDirectories()
+                    local.resolve("instance.json").writeText(mapper.writeValueAsString(cfg.copy(runToken=token)))
+                    // Simulate legacy failed start having removed exit.json, but the new durable proof survives.
+                    local.resolve("host-exit-proof.json").writeText(mapper.writeValueAsString(proof))
+                    val http=com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1",0),0)
+                    http.createContext("/api/runners/transfer/${cfg.id}/host-exit-confirm"){exchange->
+                        try{
+                            check(exchange.requestHeaders.getFirst("X-SM-Runner-Id")=="runner" && exchange.requestHeaders.getFirst("X-SM-Session")=="fixture-session")
+                            val received=mapper.readValue<HostedExitProof>(exchange.requestBody.readBytes())
+                            val bytes=mapper.writeValueAsBytes(mapOf("confirmed" to manager.confirmHostedExit(cfg.id,"runner",received)))
+                            exchange.sendResponseHeaders(200,bytes.size.toLong());exchange.responseBody.use {it.write(bytes)}
+                        }finally{exchange.close()}
+                    }
+                    http.start()
+                    val agent=RunnerAgent(home,RunnerIdentity("http://127.0.0.1:${http.address.port}","runner","fixture","unused","MAC"))
+                    RunnerAgent::class.java.getDeclaredField("hosted").also {it.isAccessible=true;it.set(agent,linked)}
+                    RunnerAgent::class.java.getDeclaredField("sessionToken").also {it.isAccessible=true;it.set(agent,"fixture-session")}
+                    try{
+                        val recovery=RunnerAgent::class.java.getDeclaredMethod("recoverHostedExits").also {it.isAccessible=true}
+                        recovery.invoke(agent)
+                        val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)
+                        while(next.status().any {it.id==cfg.id}){check(System.nanoTime()<until);Thread.sleep(50)}
+                        assertTrue(local.resolve("host-exit-proof.json").exists());assertFalse(local.resolve("exit.json").exists())
+                        assertTrue(next.status().single {it.id=="unrelated"}.alive)
+                    }finally{
+                        http.stop(0)
+                        // Do not detach the fixture controller until the unrelated process is normally stopped below.
+                        RunnerAgent::class.java.getDeclaredField("hosted").also {it.isAccessible=true;it.set(agent,null)}
+                        agent.shutdownGracefully()
+                    }
+                    val adopted=next.adopt("unrelated",0)!!;next.stop("unrelated",live.pid());assertTrue(adopted.waitFor(10,TimeUnit.SECONDS))
+                }
+            }finally {first.close();runCatching {ProcessHandle.of(live.pid()).ifPresent {it.destroyForcibly()}}}
+        }
+    }
+    @Test fun `an exit nobody saw is released once the runner has its own records of it`() {
+        val cfg=config().copy(runToken=UUID.randomUUID().toString())
+        val home=temp.resolve("runner-away");val root=home.resolve("instances/"+cfg.id).createDirectories()
+        val game=temp.resolve("runner-away-game").createDirectory()
+        val command=listOf(fixtureJava,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString())
+        root.resolve("instance.json").writeText(mapper.writeValueAsString(cfg))
+        GameHostService(home,"fixture").use {host->
+            assertTrue(host.start())
+            val before=GameHostClient.connect(home,"runner-before");val process=before.start(cfg.id,command,game,System.getenv()).process
+            before.stop(cfg.id,process.pid());assertTrue(process.waitFor(10,TimeUnit.SECONDS));val row=before.status().single {it.id==cfg.id};before.close()
+            val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);while(host.controllerAttached()){check(System.nanoTime()<deadline);Thread.sleep(25)}
+            HostedGames(home,"runner-after",{false}).use {linked->
+                val agent=RunnerAgent(home,RunnerIdentity("https://localhost:1","runner","fixture","unused","MAC"))
+                val hosted=RunnerAgent::class.java.getDeclaredField("hosted").also {it.isAccessible=true;it.set(agent,linked)}
+                val stage=RunnerAgent::class.java.getDeclaredMethod("stageHostedExitProof",String::class.java).also {it.isAccessible=true}
+                val marker=root.resolve("dirty");val client=linked.connection()!!
+                try {
+                    marker.writeText("${row.pid}|${row.startMillis+1}")
+                    assertEquals(false,stage.invoke(agent,cfg.id));assertEquals(row,client.status().single {it.id==cfg.id});assertFalse(root.resolve("exit.json").exists())
+                    marker.writeText("${row.pid}|${row.startMillis}")
+                    assertEquals(true,stage.invoke(agent,cfg.id));assertTrue(client.status().none {it.id==cfg.id})
+                    assertEquals(RunnerExitReport(row.exitCode,runToken=cfg.runToken),mapper.readValue<RunnerExitReport>(root.resolve("exit.json").readText()))
+                    assertTrue(mapper.readValue<HostedExitProof>(root.resolve("host-exit-proof.json").readText()).matches(row))
+                    assertTrue(marker.exists(),"the files still have to be handed over")
+                    val next=client.start(cfg.id,command,game,System.getenv()).process
+                    client.stop(cfg.id,next.pid());assertTrue(next.waitFor(10,TimeUnit.SECONDS))
+                } finally {hosted.set(agent,null);agent.shutdownGracefully()}
+            }
+        }
+    }
+    @Test fun `without file sync the receipt of exactly this run confirms its hosted exit`()=managerFixture {manager,cfg->
+        val controller=mock(RemoteController::class.java)
+        `when`(controller.supportsWorkspace(cfg)).thenReturn(true)
+        `when`(controller.supportsLiveFiles(cfg.copy(fileSyncEnabled=false))).thenReturn(true)
+        manager.attachRemoteController(controller)
+        val report=offStop(manager,cfg);val proof=HostedExitProof(cfg.id,4711,1798653913921,report.code!!,report.runToken!!)
+        fun confirmed(proof:HostedExitProof)=manager.confirmHostedExit(cfg.id,"runner",proof)
+        assertFalse(confirmed(proof));manager.localStopReady(cfg.id,"runner",report);assertFalse(confirmed(proof),"the lease is still held")
+        manager.localStopConfirmed(cfg.id,"runner",report);assertTrue(confirmed(proof));assertTrue(confirmed(proof))
+        assertFalse(confirmed(proof.copy(exitCode=proof.exitCode+1)));assertFalse(confirmed(proof.copy(runToken=UUID.randomUUID().toString())))
+        manager.start(cfg.id);assertFalse(confirmed(proof),"a later run has begun")
+    }
+    @Test fun `rejected runner restart preserves prior config and exit record when hosted exit is unacknowledged`() {
+        val cfg=config().copy(runToken=UUID.randomUUID().toString())
+        val home=temp.resolve("runner-rejected");val root=home.resolve("instances/"+cfg.id).createDirectories()
+        val game=temp.resolve("runner-rejected-game").createDirectory()
+        val configText=mapper.writeValueAsString(cfg);val exitText=mapper.writeValueAsString(RunnerExitReport(0))
+        root.resolve("instance.json").writeText(configText);root.resolve("exit.json").writeText(exitText)
+        GameHostService(home,"fixture").use {host->
+            assertTrue(host.start());val linked=HostedGames(home,"runner-controller",{false})
+            val client=linked.connection()!!;val process=client.start(cfg.id,listOf(fixtureJava,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString()),game,System.getenv()).process
+            client.stop(cfg.id,process.pid());assertTrue(process.waitFor(10,TimeUnit.SECONDS))
+            val agent=RunnerAgent(home,RunnerIdentity("https://localhost:1","runner","fixture","unused","MAC"))
+            val f=RunnerAgent::class.java.getDeclaredField("hosted").also {it.isAccessible=true};f.set(agent,linked)
+            try{
+                val method=RunnerAgent::class.java.getDeclaredMethod("beginStart",String::class.java,String::class.java).also {it.isAccessible=true}
+                method.invoke(agent,cfg.id,mapper.writeValueAsString(cfg.copy(runToken=UUID.randomUUID().toString())))
+                assertEquals(configText,root.resolve("instance.json").readText());assertEquals(exitText,root.resolve("exit.json").readText())
+                assertFalse(root.resolve("dirty").exists());assertFalse(root.resolve("host-exit-proof.json").exists())
+                assertEquals(process.pid(),client.status().single {it.id==cfg.id}.pid)
+            }finally{agent.shutdownGracefully();linked.close()}
+        }
+    }
+    @Test fun `historical snapshot without exact host proof is never inferred from matching exit code`()=managerFixture {manager,cfg->
+        manager.start(cfg.id);val root=manager.root.resolve(cfg.id);val token=root.resolve("remote-run").readText()
+        val ready=SnapshotReady(generation(1),token,RunnerExitReport(0),null)
+        manager.snapshotReady(cfg.id,"runner",ready);manager.snapshotCommitted(cfg.id,"runner",ready.generation)
+        assertFalse(manager.confirmHostedExit(cfg.id,"runner",HostedExitProof(cfg.id,35148,1797938577509,0,token)))
+        assertFalse(root.resolve("host-exit-accepted.json").exists())
     }
     @Test fun `stale stopped runtime cannot replace an uncompleted durable run`()=managerFixture {manager,cfg->
         manager.start(cfg.id)

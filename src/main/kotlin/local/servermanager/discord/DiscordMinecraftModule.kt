@@ -7,6 +7,8 @@ import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEve
 import net.dv8tion.jda.api.events.interaction.command.CommandAutoCompleteInteractionEvent
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel
+import net.dv8tion.jda.api.exceptions.ErrorResponseException
+import net.dv8tion.jda.api.requests.ErrorResponse
 import net.dv8tion.jda.api.interactions.commands.Command
 import net.dv8tion.jda.api.interactions.commands.OptionType
 import net.dv8tion.jda.api.interactions.commands.build.Commands
@@ -42,6 +44,7 @@ class DiscordMinecraftModule(
     private val currentClient:()->JDA?,private val report:(String)->Unit,
     private val permissionDenial:(String?,Set<String>,String)->String?
 ):DiscordModule {
+    private val logger=org.slf4j.LoggerFactory.getLogger(DiscordMinecraftModule::class.java)
     private val client:JDA? get()=currentClient()
     private fun view()=settings()
     private var message=""
@@ -197,12 +200,14 @@ class DiscordMinecraftModule(
             val routes=view().config.alerts.filter { it.instanceId==signal.instanceId && it.accepts(signal) }
             if(routes.isEmpty())return@forEach
             val report=signal.exit?.crashReport
-            val reportBytes=report?.let {name->if(!remoteFiles.filesRemote(signal.instanceId))CrashReports.attachment(control.serverDir(signal.instanceId),name) else runCatching {
+            // An unreadable report costs the attachment, never the alert.
+            val reportBytes=report?.let {name->runCatching {if(!remoteFiles.filesRemote(signal.instanceId))CrashReports.attachment(control.serverDir(signal.instanceId),name) else {
                 require(CrashReports.validName(name));val out=java.io.ByteArrayOutputStream();remoteFiles.download(signal.instanceId,CrashReports.relativePath(name),out,CrashReports.MAX_BYTES.toLong());out.toByteArray().takeIf {it.isNotEmpty()}
-            }.getOrNull()}
+            }}.getOrNull()}
             val reportSummary=reportBytes?.let {DiscordErrorBuffer.fromReport(it)}
             val summary=reportSummary ?: signal.error
-            routes.forEach { route ->
+            // Discord's library checks permissions before it sends anything and throws right here; the other channels still get their alert.
+            routes.forEach { route -> runCatching {
                     // Channel lookup is scoped to the configured guild, never a globally supplied channel ID.
                     val channel=jda.getGuildById(route.guildId)?.getTextChannelById(route.channelId)
                     if(channel==null) { message="알림 채널을 찾을 수 없습니다. 서버·텍스트 채널 ID와 봇 권한을 확인하세요.";return@forEach }
@@ -240,8 +245,8 @@ class DiscordMinecraftModule(
                                 if(next.errorIds.size>=30) cleanChannel(channel,key)
                             } else if(signal.kind=="start") panels.change(key) {it.copy(startId=sent.id)} else panels.change(key) { it.copy(stopId=sent.id) }
                         }
-                    }, { if(jda===client) message="알림 전송 실패: 채널 보기·메시지 보내기·링크 임베드 권한을 확인하세요." })
-                }
+                    }, { if(jda===client) message=ALERT_FAILED })
+                }.onFailure { failed("alert ${DiscordPanelStore.key(route)}",ALERT_FAILED,it) } }
         }
     }
     fun refreshPanels() {
@@ -249,54 +254,72 @@ class DiscordMinecraftModule(
         if(jda.status!=JDA.Status.CONNECTED || !view().config.enabled) return
         view().config.alerts.filter { it.panel }.forEach { route ->
             val key=DiscordPanelStore.key(route)
-            if(!panelInflight.add(key)) return@forEach
-            val channel=jda.getGuildById(route.guildId)?.getTextChannelById(route.channelId)
-            val state=runCatching { control.view(route.instanceId) }.getOrNull()
-            if(channel==null || state==null) { panelInflight.remove(key);return@forEach }
-            val status=state["state"].toString()
-            val previous=observedStates.put(key,status)
-            if(status in setOf("STOPPED","FAILED") && previous in setOf("STARTING","RUNNING","STOPPING")) {
-                panels.get(key).errorIds.forEach { channel.deleteMessageById(it).queue({}, {}) }
-                panels.change(key) { it.copy(errorIds=emptyList()) }
-                errorTimes.remove(route.instanceId)
-            }
-            if(status in setOf("STARTING","RUNNING") && previous !in setOf("STARTING","RUNNING")) {
-                errorTimes.remove(route.instanceId)
-                panels.get(key).stopId?.let { channel.deleteMessageById(it).queue({}, {}) }
-                panels.change(key) { it.copy(stopId=null) }
-            }
-            val players=state["players"] as? PlayerSample
-            val uptime=(state["resources"] as? ResourceSample)?.uptimeSeconds
-            val errors=errorFrequency(route.instanceId)
-            val name=(state["config"] as Instance).name
-            val power=state["powerSaving"] as? PowerStatus
-            val transfer=(state["fileTransfer"] ?: state["folderImport"]) as? FolderImportProgress
-            val transferText=transfer?.let(TransferDisplay::text)
-            val finger="$transferText:$status:${uptime?.div(60)}:${players?.count}:${players?.names}:${errors}:${power?.config}:${power?.status}:${power?.remainingSeconds?.div(60)}:${power?.lastStopReason}"
-            val embed=EmbedBuilder().setTitle("🎮 ${name.take(80)} · 서버 제어")
-                .setColor(if(status=="RUNNING") Color(0x4caf83) else if(status=="FAILED") Color(0xd85c55) else Color(0x697c93))
-                .addField("상태",stateLabel(status),true)
-                .addField("업타임",uptime?.let { "${it/3600}시간 ${(it%3600)/60}분" } ?: "—",true)
-                .addField("최근 1시간 오류",errors.toString(),true)
-                .addField("접속 인원",players?.let { "${it.count}명" } ?: "알 수 없음",true)
-                .addField("플레이어",players?.names?.take(30)?.joinToString(", ")?.take(1000)?.ifBlank { "없음" } ?: "알 수 없음",false)
-                .addField("무인 절전",power?.let(::powerLabel) ?: "꺼짐",false)
-                .apply {if(transferText!=null)addField("서버 파일 전송",transferText,false)}
-                .setFooter("Server Manager · ${route.instanceId.take(8)}")
-                .setTimestamp(Instant.now()).build()
-            val buttons=listOf(
-                Button.success("sm:${route.instanceId}:start","시작").withDisabled(status !in setOf("STOPPED","FAILED")),
-                Button.secondary("sm:${route.instanceId}:restart","재시작").withDisabled(status!="RUNNING"),
-                Button.danger("sm:${route.instanceId}:stop","중지").withDisabled(status !in setOf("RUNNING","STARTING")))
-            val oldId=panels.get(key).panelId
-            if(oldId!=null && panelFingerprint[key]==finger) { panelInflight.remove(key);return@forEach }
-            fun create() { channel.sendMessageEmbeds(embed).setComponents(ActionRow.of(buttons)).queue({ sent ->
-                panels.change(key) { it.copy(panelId=sent.id) };panelFingerprint[key]=finger;panelInflight.remove(key)
-            }, { panelInflight.remove(key);message="제어 패널을 만들지 못했습니다. 채널 권한을 확인하세요." }) }
-            if(oldId==null) create() else channel.retrieveMessageById(oldId).queue({ existing ->
-                existing.editMessageEmbeds(embed).setComponents(ActionRow.of(buttons)).queue({ panelFingerprint[key]=finger;panelInflight.remove(key) }, { panelInflight.remove(key) })
-            }, { create() })
+            if(panelInflight.add(key)) panelStep(key) { refreshPanel(jda,route,key) }
         }
+    }
+    /** Discord's library checks permissions before it sends anything and throws at once. Such a panel must be free for the next refresh, and so must the others. */
+    private fun panelStep(key:String,step:()->Unit) {
+        try { step() } catch(e:Exception) {
+            panelInflight.remove(key)
+            failed("panel $key","제어 패널을 갱신하지 못했습니다. 봇의 채널 보기·메시지 보내기·링크 임베드·메시지 기록 보기 권한을 확인하세요.",e)
+        }
+    }
+    private val failures=ConcurrentHashMap<String,String>()
+    /** The page shows what to check. The log keeps the cause, once until it changes, because this is tried again every few seconds. */
+    private fun failed(what:String,text:String,cause:Throwable) {
+        message=text
+        if(failures.put(what,cause.toString())!=cause.toString())logger.warn("Discord {}: {}",what,cause.toString())
+    }
+    private fun refreshPanel(jda:JDA,route:DiscordAlertRoute,key:String) {
+        val channel=jda.getGuildById(route.guildId)?.getTextChannelById(route.channelId)
+        val state=runCatching { control.view(route.instanceId) }.getOrNull()
+        if(channel==null || state==null) { panelInflight.remove(key);return }
+        val status=state["state"].toString()
+        val previous=observedStates.put(key,status)
+        if(status in setOf("STOPPED","FAILED") && previous in setOf("STARTING","RUNNING","STOPPING")) {
+            panels.get(key).errorIds.forEach { channel.deleteMessageById(it).queue({}, {}) }
+            panels.change(key) { it.copy(errorIds=emptyList()) }
+            errorTimes.remove(route.instanceId)
+        }
+        if(status in setOf("STARTING","RUNNING") && previous !in setOf("STARTING","RUNNING")) {
+            errorTimes.remove(route.instanceId)
+            panels.get(key).stopId?.let { channel.deleteMessageById(it).queue({}, {}) }
+            panels.change(key) { it.copy(stopId=null) }
+        }
+        val players=state["players"] as? PlayerSample
+        val uptime=(state["resources"] as? ResourceSample)?.uptimeSeconds
+        val errors=errorFrequency(route.instanceId)
+        val name=(state["config"] as Instance).name
+        val power=state["powerSaving"] as? PowerStatus
+        val transfer=(state["fileTransfer"] ?: state["folderImport"]) as? FolderImportProgress
+        val transferText=transfer?.let(TransferDisplay::text)
+        val finger="$transferText:$status:${uptime?.div(60)}:${players?.count}:${players?.names}:${errors}:${power?.config}:${power?.status}:${power?.remainingSeconds?.div(60)}:${power?.lastStopReason}"
+        val embed=EmbedBuilder().setTitle("🎮 ${name.take(80)} · 서버 제어")
+            .setColor(if(status=="RUNNING") Color(0x4caf83) else if(status=="FAILED") Color(0xd85c55) else Color(0x697c93))
+            .addField("상태",stateLabel(status),true)
+            .addField("업타임",uptime?.let { "${it/3600}시간 ${(it%3600)/60}분" } ?: "—",true)
+            .addField("최근 1시간 오류",errors.toString(),true)
+            .addField("접속 인원",players?.let { "${it.count}명" } ?: "알 수 없음",true)
+            .addField("플레이어",players?.names?.take(30)?.joinToString(", ")?.take(1000)?.ifBlank { "없음" } ?: "알 수 없음",false)
+            .addField("무인 절전",power?.let(::powerLabel) ?: "꺼짐",false)
+            .apply {if(transferText!=null)addField("서버 파일 전송",transferText,false)}
+            .setFooter("Server Manager · ${route.instanceId.take(8)}")
+            .setTimestamp(Instant.now()).build()
+        val buttons=listOf(
+            Button.success("sm:${route.instanceId}:start","시작").withDisabled(status !in setOf("STOPPED","FAILED")),
+            Button.secondary("sm:${route.instanceId}:restart","재시작").withDisabled(status!="RUNNING"),
+            Button.danger("sm:${route.instanceId}:stop","중지").withDisabled(status !in setOf("RUNNING","STARTING")))
+        val oldId=panels.get(key).panelId
+        if(oldId!=null && panelFingerprint[key]==finger) { panelInflight.remove(key);return }
+        fun create() = panelStep(key) { channel.sendMessageEmbeds(embed).setComponents(ActionRow.of(buttons)).queue({ sent ->
+            panelStep(key) { panels.change(key) { it.copy(panelId=sent.id) };panelFingerprint[key]=finger;panelInflight.remove(key) }
+        }, { panelInflight.remove(key);message="제어 패널을 만들지 못했습니다. 채널 권한을 확인하세요." }) }
+        if(oldId==null) create() else channel.retrieveMessageById(oldId).queue({ existing -> panelStep(key) {
+            existing.editMessageEmbeds(embed).setComponents(ActionRow.of(buttons)).queue({ panelFingerprint[key]=finger;panelInflight.remove(key) }, { panelInflight.remove(key) })
+        } }, { error ->
+            // Only a deleted panel is replaced. During an outage of Discord every refresh would leave another one behind.
+            if(error is ErrorResponseException && error.errorResponse==ErrorResponse.UNKNOWN_MESSAGE) create() else panelInflight.remove(key)
+        })
     }
     private fun errorFrequency(id:String):Int {
         val queue=errorTimes[id] ?: return 0
@@ -312,7 +335,7 @@ class DiscordMinecraftModule(
         if(jda.status!=JDA.Status.CONNECTED) return
         view().config.alerts.filter { it.panel }.forEach { route ->
             val channel=jda.getGuildById(route.guildId)?.getTextChannelById(route.channelId) ?: return@forEach
-            cleanChannel(channel,DiscordPanelStore.key(route))
+            runCatching { cleanChannel(channel,DiscordPanelStore.key(route)) }.onFailure { failed("cleanup ${DiscordPanelStore.key(route)}",HISTORY_FAILED,it) }
         }
     }
     private fun cleanChannel(channel:TextChannel,key:String) {
@@ -320,10 +343,18 @@ class DiscordMinecraftModule(
         if(record.panelId==null) return
         val keep=(record.errorIds+listOfNotNull(record.panelId,record.stopId,record.startId)).toSet()
         channel.history.retrievePast(100).queue({ rows ->
-            rows.filter { it.id !in keep }.forEach { it.delete().queue({}, { if(client!=null) message="전용 채널 정리 실패: 메시지 관리 권한을 확인하세요." }) }
-        }, { if(client!=null) message="전용 채널을 읽지 못했습니다. 메시지 기록 보기 권한을 확인하세요." })
+            rows.filter { it.id !in keep }.forEach { row ->
+                val refused={ if(client!=null) message="전용 채널 정리 실패: 메시지 관리 권한을 확인하세요." }
+                runCatching { row.delete().queue({}, { refused() }) }.onFailure { refused() }
+            }
+        }, { if(client!=null) message=HISTORY_FAILED })
     }
     private fun stateLabel(value:String)=mapOf("NEW" to "설치 필요","STOPPED" to "정지됨","STARTING" to "시작 중","RUNNING" to "실행 중","STOPPING" to "종료 중","FAILED" to "오류","INSTALLING" to "설치 중","IMPORTING" to "가져오는 중","IMPORT_FAILED" to "가져오기 실패","TRANSFERRING" to "파일 전송 중","SYNCING" to "파일 인계 중","SYNC_FAILED" to "인계 재시도 대기","UNKNOWN" to "연결 확인 중")[value] ?: value
+
+    private companion object {
+        const val ALERT_FAILED="알림 전송 실패: 채널 보기·메시지 보내기·링크 임베드 권한을 확인하세요."
+        const val HISTORY_FAILED="전용 채널을 읽지 못했습니다. 메시지 기록 보기 권한을 확인하세요."
+    }
 
     fun configurationChanged(){alerts.clear();panelFingerprint.clear()}
     override fun disconnect(){configurationChanged()}

@@ -38,8 +38,10 @@ class MultiServerHostTest {
     private fun await(check:()->Boolean) {val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);while(!check()){assertTrue(System.nanoTime()<end,"startup timed out");Thread.sleep(10)}}
     @Test fun `one resident host runs two game JVMs and isolated voice routes concurrently and stopping one leaves the other alive`() {
         val reserved=mutableSetOf<Int>()
-        fun udpPort():Int {while(true){val p=DatagramSocket(0).use {it.localPort};if(reserved.add(p))return p}}
-        fun gamePort():Int {while(true){val p=ServerSocket(0).use {it.localPort};if(reserved.add(p))return p}}
+        // Not one the system hands out by itself: another program could get it before it is used here.
+        fun port(open:(Int)->java.io.Closeable):Int {while(true){val p=(20000..45000).random();if(runCatching {open(p).close()}.isSuccess && reserved.add(p))return p}}
+        fun udpPort()=port {DatagramSocket(it)}
+        fun gamePort()=port {ServerSocket(it)}
         val games=listOf("a","b");val ports=games.associateWith {gamePort()};val voices=games.associateWith {udpPort()};val publics=games.associateWith {udpPort()}
         val queryPorts=mutableSetOf<Int>();var cloned:Int?=null
         val dirs=games.associateWith {id->root.resolve(id).createDirectories().also {dir->
@@ -68,7 +70,8 @@ class MultiServerHostTest {
                         await {client.status().count {it.alive && it.ready}==2 && hub.status().agents.isNotEmpty()}
                         val players=games.associateWith {id->Socket("127.0.0.1",hub.gamePort!!).apply {soTimeout=3000;val hello=GameNetworkTest().handshake("$id.example.com");getOutputStream().write(hello);assertContentEquals(hello,getInputStream().readNBytes(hello.size))}}
                         try {
-                            fun voice(id:String,n:Int) {DatagramSocket().use {s->s.soTimeout=3000;val text="packet-$n";val b=text.toByteArray();s.send(DatagramPacket(b,b.size,InetSocketAddress("127.0.0.1",publics.getValue(id))));val reply=DatagramPacket(ByteArray(128),128);s.receive(reply);assertEquals("$id:$text",String(reply.data,0,reply.length))}}
+                            // macOS gives a socket without an address a port that is in use on 127.0.0.1, and the answers go there.
+                            fun voice(id:String,n:Int) {DatagramSocket(InetSocketAddress("127.0.0.1",0)).use {s->s.soTimeout=3000;val text="packet-$n";val b=text.toByteArray();s.send(DatagramPacket(b,b.size,InetSocketAddress("127.0.0.1",publics.getValue(id))));val reply=DatagramPacket(ByteArray(128),128);s.receive(reply);assertEquals("$id:$text",String(reply.data,0,reply.length))}}
                             java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor().use {pool->games.map {id->pool.submit {repeat(20){voice(id,it)}}}.forEach {it.get(15,TimeUnit.SECONDS)}}
                             val survivor=processes.getValue("b").pid()
                             client.stop("a",processes.getValue("a").pid());assertTrue(processes.getValue("a").waitFor(10,TimeUnit.SECONDS));assertEquals(0,processes.getValue("a").exitValue())

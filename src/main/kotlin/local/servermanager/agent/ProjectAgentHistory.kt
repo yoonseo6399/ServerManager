@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import net.dv8tion.jda.api.JDA
 import net.dv8tion.jda.api.Permission
 import net.dv8tion.jda.api.entities.channel.concrete.ForumChannel
@@ -19,7 +18,7 @@ data class ProjectAgentHistorySource(val guild:String,val channel:String,val own
 internal class ProjectAgentHistoryGrants(private val directory:Path) {
     private val file=directory.resolve("project-agent-history-sources.json")
     private val mapper=jacksonObjectMapper()
-    private var values:List<ProjectAgentHistorySource> = if(file.exists())mapper.readValue(file.readText())else emptyList()
+    private var values:List<ProjectAgentHistorySource> = mapper.loadOptional(file,"프로젝트 에이전트 정보 출처") {emptyList()}
     private fun save(next:List<ProjectAgentHistorySource>){GeminiKeyPoolStore(directory).writePrivate(file,mapper.writeValueAsString(next));values=next}
     @Synchronized fun provider(guild:String,owner:String)=values.filter {it.guild==guild && it.owner==owner}
     @Synchronized fun consumers(guild:String,channel:String,user:String)=values.filter {it.targets.any {t->t.guild==guild && t.channel==channel && user in t.users}}

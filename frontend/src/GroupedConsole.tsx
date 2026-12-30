@@ -4,6 +4,7 @@ import {LogSearchResults} from './LogSearchResults';
 import {useBackClose} from './nav';
 import {LogDetailDialog,LogText,FrameMixins} from './LogDetail';
 import {useLogParser} from './useLogParser';
+import {interrupted} from './connection';
 import {hiddenByFilter,type FilterConfig} from './LogFilters';
 import {logElements,logRecords,type LogRecord} from './logElements';
 import type {ParsedLog} from './logParser';
@@ -39,9 +40,10 @@ export function GroupedConsole({id,source,filters}:{id:string;source:string;filt
  useEffect(()=>()=>{detailRequest.current?.abort();detailRequest.current=null;},[id,path]);
  useEffect(()=>{
   if(query.trim()){setLoading(false);return;}
-  let closed=false,timer:ReturnType<typeof setTimeout>;const request=++serial.current;
+  let closed=false,timer:ReturnType<typeof setTimeout>,first=true;const request=++serial.current;
   async function load(){
-   setLoading(true);
+   if(document.hidden&&!first){timer=setTimeout(load,1500);return;}
+   setLoading(true);let again=live&&from===null;
    try{
     const base=`/instances/${id}/log-window?path=${encodeURIComponent(path)}`;
     const probe=await api<Window>(base+'&from=1&limit=1');
@@ -49,7 +51,8 @@ export function GroupedConsole({id,source,filters}:{id:string;source:string;filt
     const page=await api<Window>(base+`&from=${start}&limit=${PAGE}`);
     const parsed=await parse(page.lines.map(row=>({seq:row.no,kind:row.kind,text:row.text,time:null})));
     if(!closed&&serial.current===request){setRows(parsed);setTotal(page.total);setError('');}
-   }catch(e){if(!closed)setError((e as Error).message);}finally{if(!closed){setLoading(false);if(live&&from===null)timer=setTimeout(load,1500);}}
+    first=false;
+   }catch(e){if(!closed)setError((e as Error).message);again=again||interrupted(e);}finally{if(!closed){setLoading(false);if(again)timer=setTimeout(load,1500);}}
   }
   load();return()=>{closed=true;clearTimeout(timer);};
  },[id,path,from,live,parse,follow,refresh,query.trim()]);

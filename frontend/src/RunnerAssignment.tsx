@@ -6,8 +6,8 @@ type Runner={id:string;name:string;platform:string;online:boolean;enabled:boolea
 
 export const RunnerAssignment=memo(function RunnerAssignment({instanceId,runnerId,disabled,onAssigned,onRegister,requireRunner=false,syncEnabled=true}:{instanceId:string;runnerId:string|null;disabled:boolean;onAssigned:()=>Promise<void>;onRegister:()=>void;requireRunner?:boolean;syncEnabled?:boolean}){
  const auth=useAuth();
- const [runners,setRunners]=useState<Runner[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
- useEffect(()=>{let live=true;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{const result=await api<Runner[]>('/runners');if(live){setRunners(Array.isArray(result)?result:[]);setError('');}}catch(e){if(live)setError('실행기 목록을 불러오지 못했습니다. '+(e as Error).message);}finally{if(live)timer=setTimeout(poll,10000);}};poll();return()=>{live=false;clearTimeout(timer);};},[]);
+ const [runners,setRunners]=useState<Runner[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(''),[pollError,setPollError]=useState(''),[notice,setNotice]=useState('');
+ useEffect(()=>{let live=true;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{const result=await api<Runner[]>('/runners');if(live){setRunners(Array.isArray(result)?result:[]);setPollError('');}}catch(e){if(live)setPollError('실행기 목록을 불러오지 못했습니다. '+(e as Error).message);}finally{if(live)timer=setTimeout(poll,10000);}};poll();return()=>{live=false;clearTimeout(timer);};},[]);
  const selected=runners.find(r=>r.id===runnerId);
  const version=selected?.version?.match(/^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/);
  const supportsSync=!!version&&version.slice(1,4).map(Number).reduce((a,n)=>a*10000+n,0)>=40005;
@@ -24,5 +24,5 @@ export const RunnerAssignment=memo(function RunnerAssignment({instanceId,runnerI
  <p className="muted">{syncEnabled?'ON · 정상 종료 후 변경 파일을 중앙·클라우드에 반영하며 실행기를 이동할 수 있습니다.':'OFF · 현재 실행기로 고정됩니다. 웹 파일 관리자는 이 실행기의 원본 폴더를 직접 읽고 수정합니다. 중앙·클라우드에는 업로드하지 않습니다.'}</p>
  {!supportsSync&&<p className="muted">동기화 선택과 실행기 파일 관리에는 연결된 실행기 0.4.5 이상이 필요합니다.</p>}
  {notice&&<p role="status">{notice}</p>}
- {error&&<p role="alert" className="error-banner">{error}</p>}</section>;
+ {(error||pollError)&&<p role="alert" className="error-banner">{error||pollError}</p>}</section>;
 });

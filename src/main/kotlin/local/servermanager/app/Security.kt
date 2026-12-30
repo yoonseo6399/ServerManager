@@ -45,7 +45,15 @@ class SecuritySettings(val publicOrigin:String,val port:Int,val bind:String) {
 
 class AuditLog(private val file:Path) {
     private val mapper=jacksonObjectMapper()
+    private var failing=false
+    /** The recorded action has already happened, so an entry that cannot be written, for example on a full disk, must not report it as failed. */
     @Synchronized fun append(actor:String,action:String,status:Int,client:String) {
+        try {write(actor,action,status,client);failing=false} catch(e:Exception) {
+            if(!failing)org.slf4j.LoggerFactory.getLogger(AuditLog::class.java).error("Audit entries cannot be written: {}",e.toString())
+            failing=true
+        }
+    }
+    private fun write(actor:String,action:String,status:Int,client:String) {
         file.parent.createDirectories()
         // No request bodies, tokens, cookies or query strings are recorded.
         val line=mapper.writeValueAsString(mapOf("at" to Instant.now().toString(),"actor" to actor,"action" to action,"status" to status,"client" to client))
@@ -53,7 +61,7 @@ class AuditLog(private val file:Path) {
         Files.writeString(file,line+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND)
         Files.setPosixFilePermissions(file,PosixFilePermissions.fromString("rw-------"))
     }
-    @Synchronized fun recent():List<Any> = if(file.exists()) file.useLines { it.toList().takeLast(300).map { line->mapper.readValue(line,Map::class.java) } }.reversed() else emptyList()
+    @Synchronized fun recent():List<Any> = if(file.exists()) file.useLines { it.toList().takeLast(300).mapNotNull { line->runCatching {mapper.readValue(line,Map::class.java)}.getOrNull() } }.reversed() else emptyList()
 }
 
 class RequestGuard(private val settings:SecuritySettings,private val token:String,private val audit:AuditLog):OncePerRequestFilter() {

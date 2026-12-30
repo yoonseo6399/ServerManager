@@ -13,11 +13,11 @@ const eligible=(r:Relay)=>r.connected&&r.capable&&r.consentAllowed;
 const availability=(r:Relay)=>!r.connected?' · 오프라인':!r.capable?' · 상태 보고 대기 / 업데이트 확인':!r.consentAllowed?' · 중계 허용 꺼짐':'';
 export function DirectRelaySettings(){
  const draftRevision=useRef<number|null>(null),latestRevision=useRef(-1),dirty=useRef(false),alive=useRef(true);
- const auth=useAuth(),[view,setView]=useState<View|null>(null),[config,setConfig]=useState<Config|null>(null),[runner,setRunner]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const auth=useAuth(),[view,setView]=useState<View|null>(null),[config,setConfig]=useState<Config|null>(null),[runner,setRunner]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[pollError,setPollError]=useState(''),[notice,setNotice]=useState('');
  const adopt=(v:View)=>{latestRevision.current=Math.max(latestRevision.current,v.revision);setConfig(v.config);draftRevision.current=v.revision;dirty.current=false;};
  const edit=(v:Config)=>{dirty.current=true;setConfig(v);};
  const load=async(reset=false)=>{const v=await api<View>('/admin/direct-relay');if(!alive.current||v.revision<latestRevision.current)return;latestRevision.current=v.revision;setView(v);if(reset||!dirty.current)adopt(v);};
- useEffect(()=>{alive.current=true;const poll=()=>{if(!document.hidden)load().catch(e=>{if(alive.current)setError(e.message);});};poll();const timer=setInterval(poll,2000);return()=>{alive.current=false;clearInterval(timer);};},[]);
+ useEffect(()=>{alive.current=true;const poll=()=>{if(!document.hidden)load().then(()=>{if(alive.current)setPollError('');}).catch(e=>{if(alive.current)setPollError(e.message);});};poll();const timer=setInterval(poll,2000);return()=>{alive.current=false;clearInterval(timer);};},[]);
  async function run(action:()=>Promise<unknown>,reset=true){setBusy(true);setError('');try{try{await action();}catch(e){if(!(e instanceof ApiError)||e.status!==428)throw e;await auth.login(true);await action();}await load(reset);}catch(e){if(alive.current)setError((e as Error).message);}finally{if(alive.current)setBusy(false);}}
  const first=!view?.config.relayRunnerId||!view.config.enabled;
  const initial=config?.relayRunnerId?view?.relays.find(r=>r.runnerId===config.relayRunnerId):null;
@@ -26,7 +26,7 @@ export function DirectRelaySettings(){
  const options=()=>view?.relays.map(r=><option key={r.runnerId} value={r.runnerId} disabled={!eligible(r)}>{r.name}{availability(r)}</option>);
  return <section className="settings-panel" aria-label="직접 TCP 중계">
   <h2>직접 중계 · 게임 / 음성</h2><p>플레이어 → 중계 실행기 → 게임 실행기 → Minecraft. 관리 Mac은 게임 데이터를 전달하지 않습니다.</p>
-  {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+  {(error||pollError)&&<p role="alert">{error||pollError}</p>}{notice&&<p role="status">{notice}</p>}
   <p role="status">{view?`${view.phase} · ${view.message}`:'중계 상태를 불러오는 중입니다…'}</p>
   {config&&view&&<>
    <RunnerRelayModes modes={view.modes||[]} hubName={view.relays.find(r=>r.runnerId===view.config.relayRunnerId)?.name||null} enabled={view.config.enabled&&!dirty.current} busy={busy} run={run}/>

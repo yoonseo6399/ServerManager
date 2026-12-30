@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {api} from './http';
+import {interrupted} from './connection';
 
 export type JavaRuntime={path:string;major:number;version:string;vendor?:string|null;bundled:boolean};
 export type RuntimeMemory={totalMb:number;freeMb:number;reservedMb:number;maxHeapMb:number;committedHeapMb:number;startableHeapMb:number;source?:string;reportedAt?:number|null};
@@ -11,7 +12,7 @@ export function useInstanceRuntime(id:string,runnerId:string|null,enabled:boolea
  useEffect(()=>{
   if(!enabled||!id){setRuntime(null);return;}
   let alive=true;
-  const load=()=>api<InstanceRuntime>(`/instances/${id}/runtime`).then(r=>{if(alive)setRuntime(r);}).catch(()=>{if(alive)setRuntime(null);});
+  const load=()=>api<InstanceRuntime>(`/instances/${id}/runtime`).then(r=>{if(alive)setRuntime(r);}).catch(e=>{if(alive&&!interrupted(e))setRuntime(null);});
   load();const timer=setInterval(load,30000);
   return()=>{alive=false;clearInterval(timer);};
  },[id,runnerId,enabled]);

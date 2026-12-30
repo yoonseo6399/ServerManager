@@ -26,7 +26,7 @@ data class RunnerTransferBegin(val manifest:RunnerFileManifest,val importRequest
 data class RunnerTransferPlan(val transferId:String,val changedFiles:Set<String>,val offsets:Map<String,Long> = emptyMap(),val completedFiles:Int=0,val completedBytes:Long=0,val totalFiles:Int=0,val totalBytes:Long=0)
 private data class StoredTransfer(val generation:String?=null,val protocol:Int=1,val runnerId:String,val instanceId:String,val context:String,val manifest:RunnerFileManifest,val before:RunnerFileManifest,val importRequest:String?,val createdAt:Long=System.currentTimeMillis())
 private data class TransferReceipt(val runnerId:String,val instanceId:String,val context:String,val importRequest:String?,val generation:String?=null)
-data class TransferRecoveryStatus(val transferId:String?=null,val runnerState:String="UNKNOWN",val managerState:String="UNKNOWN",val snapshotQueued:Boolean=false,val resetAllowed:Boolean=false,val reason:String="NO_PENDING_TRANSFER",val alert:String?=null,val observedAt:String=Instant.now().toString(),val bytes:Long?=null,val lastProgressAt:String?=null,val runnerReport:ReceivedHandoffReport?=null)
+data class TransferRecoveryStatus(val transferId:String?=null,val runnerState:String="UNKNOWN",val managerState:String="UNKNOWN",val snapshotQueued:Boolean=false,val resetAllowed:Boolean=false,val reason:String="NO_PENDING_TRANSFER",val alert:String?=null,val observedAt:String=Instant.now().toString(),val bytes:Long?=null,val lastProgressAt:String?=null,val runnerReport:ReceivedHandoffReport?=null,val hostExitIssue:String?=null)
 private data class RecoveryCandidate(val cache:Path,val record:Path,val saved:StoredTransfer,val transferId:String,val recordDigest:String)
 private data class PendingTransfer(val id:String,val runnerId:String,val instanceId:String,val manifest:RunnerFileManifest,val changed:Set<String>,val folder:Path,
     val before:RunnerFileManifest,val importRequest:String?=null,val generation:String?=null,
@@ -125,7 +125,10 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
     }
     fun recoveryStatus(id:String,taskBusy:Boolean=false):TransferRecoveryStatus {
         val gate=lock(id).readLock();if(!gate.tryLock())return TransferRecoveryStatus(reason="TRANSFER_BUSY")
-        try{return recoveryView(id,taskBusy).copy(runnerReport=RunnerHandoffReports.latest(manager.profileDir(id))?.takeIf {it.runnerId==manager.instance(id).runnerId})}finally{gate.unlock()}
+        try{
+            val status=recoveryView(id,taskBusy);val issue=manager.profileDir(id).resolve("host-exit-diagnostic.json").takeIf {it.isRegularFile(NOFOLLOW_LINKS) && it.fileSize()<=4096}?.let {runCatching {mapper.readValue<HostedExitDiagnostic>(it.readText())}.getOrNull()}?.takeIf {it.runner==manager.instance(id).runnerId}?.reason
+            return status.copy(runnerReport=RunnerHandoffReports.latest(manager.profileDir(id))?.takeIf {it.runnerId==manager.instance(id).runnerId},hostExitIssue=issue,alert=status.alert ?: issue)
+        }finally{gate.unlock()}
     }
     fun reset(id:String,expectedTransferId:String):String {
         val gate=lock(id).writeLock();check(gate.tryLock()) {"전송 작업이 진행 중입니다"}
@@ -380,7 +383,7 @@ class RunnerTransferApi(private val transfer:RunnerTransfer,private val gateway:
     }
     @GetMapping("/{instanceId}/capabilities") fun capabilities(@PathVariable instanceId:String,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Int> {
-        check(runnerId,token,instanceId);return mapOf("resumeProtocol" to 1,"batchProtocol" to 1,"parallel" to TransferBatch.PARALLEL,"exitReasonProtocol" to 1,"exitReportProtocol" to 2,"asyncTransferProtocol" to 2,"stoppedSnapshotProtocol" to 1,
+        check(runnerId,token,instanceId);return mapOf("resumeProtocol" to 1,"batchProtocol" to 1,"parallel" to TransferBatch.PARALLEL,"exitReasonProtocol" to 1,"exitReportProtocol" to 2,"asyncTransferProtocol" to 2,"stoppedSnapshotProtocol" to 1,"hostExitProofProtocol" to 1,
             "localStopProtocol" to 1,"fileSyncEnabled" to if(manager.instance(instanceId).syncEnabled())1 else 0,
             "localStopQueueSafe" to if(!tasks.busy(instanceId) && manager.localStopQueueSafe(instanceId,runnerId))1 else 0)
     }
@@ -391,6 +394,10 @@ class RunnerTransferApi(private val transfer:RunnerTransfer,private val gateway:
     @PostMapping("/{instanceId}/files") fun files(@PathVariable instanceId:String,req:jakarta.servlet.http.HttpServletRequest,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):ResponseEntity<ByteArray> {
         check(runnerId,token,instanceId);val bytes=req.inputStream.readNBytes(1024*1024+1);require(bytes.size<=1024*1024);val paths=jacksonObjectMapper().readValue<List<String>>(bytes);return ResponseEntity.ok().header("Cache-Control","no-store").body(transfer.batchFiles(instanceId,paths))
+    }
+    @PostMapping("/{instanceId}/host-exit-confirm") fun hostExitConfirm(@PathVariable instanceId:String,@RequestBody proof:HostedExitProof,
+        @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Boolean>{
+        check(runnerId,token,instanceId);return mapOf("confirmed" to (!tasks.busy(instanceId) && manager.confirmHostedExit(instanceId,runnerId,proof)))
     }
     @PostMapping("/{instanceId}/snapshot-progress") fun snapshotProgress(@PathVariable instanceId:String,@RequestParam generation:String,@RequestBody progress:FolderImportProgress,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Boolean> {

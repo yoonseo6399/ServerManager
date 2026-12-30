@@ -77,6 +77,8 @@ class RunnerUpdateTest {
             verify(service,timeout(3000)).install("0.7.0-beta.2",true,false)
             agent.onText(socket,mapper.writeValueAsString(RunnerMessage("update-request",detail="WHEN_IDLE",command="0.6.2",state="STABLE_ROLLBACK")),true)
             verify(service,timeout(3000)).install("0.6.2",false,true)
+            agent.onText(socket,mapper.writeValueAsString(RunnerMessage("retry-verified-update",detail="WHEN_IDLE",command="0.7.0-beta.59",state="BETA_OK")),true)
+            verify(service,timeout(3000)).retryVerified("0.7.0-beta.59",true,false)
         }finally{agent.shutdownGracefully()}
     }
     @Test fun `an orphaned control layer keeps its connection instead of exiting into a missing supervisor`() {
@@ -131,5 +133,47 @@ class RunnerUpdateTest {
             assertEquals("0.7.0-beta.2",ActivationGuard(temp).read()!!.to)
             assertEquals("0.7.0-beta.2",UpdateCoordinator(temp).current(UpdateComponents.RUNNER_CONTROL)!!.target)
         }finally{agent.shutdownGracefully()}
+    }
+    @Test @org.junit.jupiter.api.Timeout(20) fun `clearing old packages waits for a running download and never swallows a requested one`() {
+        fun old(version:String)=temp.resolve("updates/$version").createDirectories().also {it.resolve("server-manager-$version.jar").writeText("old")}
+        listOf("0.4.1","0.4.2","0.4.3","0.4.4").forEach(::old);temp.resolve("updates/active.txt").writeText("0.4.4");temp.resolve("updates/previous.txt").writeText("0.4.1")
+        val key=KeyPairGenerator.getInstance("Ed25519").generateKeyPair();val bytes="package".toByteArray();val hash=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it)}
+        val manifest="protocol=1\nversion=0.4.5\nfile=server-manager-0.4.5.jar\nsize=${bytes.size}\nsha256=$hash\n".toByteArray()
+        val signature=Signature.getInstance("Ed25519").apply {initSign(key.private);update(manifest)}.sign()
+        val downloading=java.util.concurrent.CountDownLatch(1);val release=java.util.concurrent.CountDownLatch(1)
+        val client=mock(HttpClient::class.java)
+        doAnswer {call->
+            val path=call.getArgument<HttpRequest>(0).uri().path
+            val body=when {path.endsWith("/releases")->"""[{"tag_name":"v0.4.5","draft":false,"prerelease":false}]""".toByteArray();path.endsWith("update.properties")->manifest;path.endsWith("update.sig")->signature;else->{downloading.countDown();release.await();bytes}}
+            @Suppress("UNCHECKED_CAST") val response=mock(HttpResponse::class.java) as HttpResponse<InputStream>
+            `when`(response.statusCode()).thenReturn(200);`when`(response.body()).thenReturn(body.inputStream());response
+        }.`when`(client).send(any(HttpRequest::class.java) ?: HttpRequest.newBuilder(URI("https://github.com")).build(),any<HttpResponse.BodyHandler<InputStream>>() ?: HttpResponse.BodyHandlers.ofInputStream())
+        val service=RunnerUpdater(temp,"0.4.4",client,key.public.encoded)
+        val download=Thread {service.check()}.also {it.start()};assertTrue(downloading.await(5,java.util.concurrent.TimeUnit.SECONDS))
+        val removed=java.util.concurrent.CompletableFuture.supplyAsync {service.tidy(emptySet())}
+        Thread.sleep(300);assertFalse(removed.isDone,"a package is removed while another one is being prepared");assertTrue(temp.resolve("updates/0.4.2").exists())
+        release.countDown();download.join(5000)
+        // Active, previous and pending stay, and so do the newest three.
+        assertEquals(listOf("0.4.2"),removed.get(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue(service.pending());assertFalse(service.busy())
+        assertEquals("package",temp.resolve("updates/0.4.5/server-manager-0.4.5.jar").readText())
+    }
+    @Test fun confirmedSessionAfterClockJumpNeverRewindsActive() {
+        val v=RunnerAgent.version()
+        val guard=ActivationGuard(temp)
+        guard.begin(UpdateComponents.RUNNER_CONTROL,"0.6.2",v,600_000,now=System.currentTimeMillis()-47_958_128)
+        temp.resolve("updates/active.txt").writeText(v)
+        val agent=RunnerAgent(temp,RunnerIdentity("https://localhost","fixture","fixture","unused","MAC"))
+        try {
+            RunnerAgent::class.java.getDeclaredMethod("confirmActivation").also {it.isAccessible=true}.invoke(agent)
+            assertNull(guard.read());assertFalse(temp.resolve("failed-update-version.txt").exists())
+            assertEquals(v,temp.resolve("updates/active.txt").readText())
+        }finally{agent.shutdownGracefully()}
+    }
+    @Test fun recoveryTelemetryIsBoundedAndRedacted() {
+        val row=RunnerRecovery("0.7.0-beta.54","KNOWN_GOOD","READY",1,null,"0.7.0-beta.59","LEGACY",true)
+        assertEquals(row,RunnerUpdateStatus(recovery=row).validated().recovery)
+        for(bad in listOf(row.copy(version="../"),row.copy(attempts=4),row.copy(reason="private"),
+            row.copy(block="arbitrary"),row.copy(rejection="arbitrary"),row.copy(blockedVersion="https://invalid")))
+            assertFails {RunnerUpdateStatus(recovery=bad).validated()}
     }
 }

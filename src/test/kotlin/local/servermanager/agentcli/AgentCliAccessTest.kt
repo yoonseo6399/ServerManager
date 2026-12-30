@@ -93,7 +93,8 @@ class AgentCliAccessTest {
             context.environment.propertySources.addFirst(MapPropertySource("test",mapOf("server-manager.agent-api.enabled" to "true")))
             context.register(Web::class.java);context.addBeanFactoryPostProcessor {it.registerSingleton("manager",manager);it.registerSingleton("runners",runners);it.registerSingleton("relays",relays)};context.refresh()
             val auth=context.getBean(AuthStore::class.java);val ownerAccount=auth.accounts().single()
-            doReturn(listOf(rv("runner-1","Mac"),rv("runner-2","Win"))).`when`(runners).views(ownerAccount.id)
+            val recovery=RunnerRecovery("0.7.0-beta.54","KNOWN_GOOD","READY",0,"0.7.0-beta.54","0.7.0-beta.59","LEGACY",true)
+            doReturn(listOf(rv("runner-1","Mac").copy(update=RunnerUpdateStatus(recovery=recovery)),rv("runner-2","Win"))).`when`(runners).views(ownerAccount.id)
             val member=auth.invitation(auth.invite("member",mapOf("inst-a" to "VIEWER")))!!.userId
             val store=context.getBean(AgentCredentialStore::class.java)
             val mvc=MockMvcBuilders.webAppContextSetup(context).apply<org.springframework.test.web.servlet.setup.DefaultMockMvcBuilder>(springSecurity()).build()
@@ -131,6 +132,8 @@ class AgentCliAccessTest {
             mvc.perform(get("/api/agent/v1/runners").header("Authorization",bearer())).andExpect(status().isOk).andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value("runner-1"))
                 .andExpect(jsonPath("$[0].allowedInstanceIds.length()").value(1))
             val runnerJson=mvc.perform(get("/api/agent/v1/runners").header("Authorization",bearer())).andExpect(status().isOk)
+                .andExpect(jsonPath("$[0].update.recovery.block").value("LEGACY"))
+                .andExpect(jsonPath("$[0].update.recovery.blockedVersion").value("0.7.0-beta.59"))
                 .andExpect(jsonPath("$[0].relay.mode").value("HUB")).andExpect(jsonPath("$[0].relay.links[0].relay").value("other")).andExpect(jsonPath("$[0].relay.links[0].state").value("UNREACHABLE"))
                 .andExpect(jsonPath("$[0].relay.links[1].relay").value("runner-1")).andExpect(jsonPath("$[0].relay.hub.rejects.bad_secret").value(2)).andReturn().response.contentAsString
             listOf("203.0.113.50","198.51.100.9","runner-2","Bravo","inst-b","/secret").forEach {assertFalse(runnerJson.contains(it),"runner view leaked '$it': $runnerJson")}

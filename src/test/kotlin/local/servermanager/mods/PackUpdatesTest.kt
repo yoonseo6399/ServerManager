@@ -98,4 +98,16 @@ class PackUpdatesTest {
         assertEquals("old a",base.resolve("mods/a.jar").readText());assertEquals("old b",base.resolve("mods/b.jar").readText())
         assertFailsWith<IllegalArgumentException>{PackUpdateTransaction.apply(ws,stage,temp.resolve("blocked"),emptyMap(),setOf("world/level.dat"),emptySet())}
     }
+    @Test fun `a day after an update only its backup is left`()=fixture {manager,updates,id,base->
+        updates.preview(id,archive().inputStream());val ready=waitFor(updates,id,"READY")
+        updates.apply(id,PackUpdateRequest(ready.token,"replace"));waitFor(updates,id,"COMPLETE")
+        val dir=manager.root.resolve("pack-updates").resolve(ready.token);fun age()=dir.setLastModifiedTime(java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()-2*86400000L))
+        updates.cleanup();assertTrue(dir.resolve("pack.mrpack").exists(),"a fresh update is left alone")
+        // The marker of an update that could not be rolled back: everything needed for the repair stays.
+        val marker=manager.root.resolve(id).resolve("import.pending");marker.writeText("pack-update:${ready.token}");age();updates.cleanup()
+        assertTrue(dir.resolve("pack.mrpack").exists());assertTrue(dir.resolve("stage").exists())
+        marker.deleteExisting();age();updates.cleanup()
+        assertEquals(setOf("backup","update.json"),dir.listDirectoryEntries().map {it.name}.toSet());assertEquals("old mod",dir.resolve("backup/mods/old.jar").readText())
+        assertEquals("new mod",base.resolve("mods/new.jar").readText())
+    }
 }

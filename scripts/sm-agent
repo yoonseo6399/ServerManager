@@ -1,5 +1,5 @@
 #!/bin/sh
-# sm-agent: read-only ServerManager CLI for agents. See docs/AGENT-CLI.md.
+# sm-agent: scoped ServerManager CLI for agents. See docs/AGENT-CLI.md.
 # The token comes from SM_AGENT_TOKEN_FILE (chmod 600) or --token-stdin, never from arguments.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

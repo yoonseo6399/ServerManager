@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class RunnerSetupTest {
     static void check(boolean value,String message) {if(!value)throw new AssertionError(message);}
     interface Checked {void run()throws Exception;}
+    static class Host {public static void main(String[] args)throws Exception {System.out.print("H");System.out.flush();Thread.sleep(600000);}}
     static void rejects(Checked body,String name)throws Exception {
         try {body.run();throw new AssertionError("Accepted "+name);} catch(java.io.IOException|IllegalArgumentException|OverlappingFileLockException expected) {}
     }
@@ -59,12 +60,40 @@ public class RunnerSetupTest {
                 rejects(()->RunnerSetup.install(source,target,home,true,services,s->{}),"active runner");
                 check(Files.readString(target.resolve("version.txt")).equals("0.4.0-beta.7"),"running files unchanged");
             }
+            try(FileChannel lock=FileChannel.open(home.resolve("controller.lock"),StandardOpenOption.WRITE);FileLock held=lock.lock()) {
+                rejects(()->RunnerSetup.install(source,target,home,true,services,s->{}),"orphaned controller");
+                check(Files.readString(target.resolve("version.txt")).equals("0.4.0-beta.7"),"orphaned controller preserved");
+            }
             rejects(()->RunnerSetup.install(source,target,home,true,new RunnerSetup.Services() {
                 public void configure(Path t,Path h,boolean a)throws Exception {throw new java.io.IOException("fixture service failure");}
                 public void start(Path t,Path h){}
             },s->{}),"OS configuration failure");
             check(Files.readString(target.resolve("version.txt")).equals("0.4.0-beta.7"),"rollback previous install");
             check(Arrays.equals(Files.readAllBytes(home.resolve("identity.json")),identity),"rollback preserves identity");
+            // The resident host is ended while everything is still in place, and one that is in use keeps the installation as it is.
+            rejects(()->RunnerSetup.install(source,target,home,true,new RunnerSetup.Services() {
+                public void endHost(Path s,Path h)throws Exception {check(Files.readString(target.resolve("version.txt")).equals("0.4.0-beta.7"),"host ended after the files were replaced");throw new java.io.IOException("fixture host in use");}
+                public void configure(Path t,Path h,boolean a){throw new AssertionError("Installed although the host is in use");}
+                public void start(Path t,Path h){}
+            },s->{}),"resident host in use");
+            try(var left=Files.list(target.getParent())) {check(left.noneMatch(p->p.getFileName().toString().startsWith(".runner-")),"refusal leaves no copies");}
+            var system=new RunnerSetup.SystemServices("local.servermanager.runner.test-host");
+            system.endHost(source,home);check(!Files.exists(home.resolve("asked-host")),"no program is started without a host");
+            Files.createDirectories(home.resolve("host"));Files.writeString(home.resolve("host/endpoint.json"),"{}");
+            system.endHost(source,home);check(Files.exists(home.resolve("asked-host")),"the program of the new package ends the host");
+            Files.writeString(home.resolve("busy-host"),"");
+            try {system.endHost(source,home);throw new AssertionError("Accepted a host in use");}
+            catch(java.io.IOException expected) {check(expected.getMessage().contains("GAME_RUNNING"),"the reason is shown");}
+            RunnerSetup.deleteTree(home.resolve("host"));
+            // On a computer in use the host still runs from the folder that is replaced; Windows does not move such a folder.
+            Process host=new ProcessBuilder(RunnerSetup.java(target,false).toString(),"-cp",System.getProperty("java.class.path"),"RunnerSetupTest$Host").start();
+            check(host.getInputStream().read()=='H',"host runs from the installed folder");
+            RunnerSetup.install(source,target,home,false,new RunnerSetup.Services() {
+                public void endHost(Path s,Path h)throws Exception {host.destroy();host.waitFor();}
+                public void configure(Path t,Path h,boolean a){}
+                public void start(Path t,Path h){}
+            },s->{});
+            check(Files.readString(target.resolve("version.txt")).equals("next"),"installed after the host has ended");
             Path unrelated=temp.resolve("unrelated");Files.createDirectories(unrelated);Files.writeString(unrelated.resolve("document"),"keep");
             rejects(()->RunnerSetup.install(source,unrelated,home,true,services,s->{}),"unrelated target");
             rejects(()->RunnerSetup.install(source,target,target.resolve("world"),true,services,s->{}),"nested data path");

@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {fallback,logWindow} from '../test-fallback';
 import {parseLog} from '../src/logParser';
 import {hiddenByFilter,type FilterConfig} from '../src/LogFilters';
 const config:FilterConfig={enabled:true,rules:{keywords:[],mods:['create'],onlyDebug:true},presets:[],activeId:null};
@@ -20,21 +21,21 @@ test('viewer can hide debug spam, save per-server named presets and restore afte
  let saved:any={revision:0,config:{enabled:true,rules:{keywords:[],mods:[],onlyDebug:true},presets:[],activeId:null}};let saves=0;
  const events=[line('[12:00:00] [Server thread/DEBUG] [create/NETWORK]: noisy debug',1),line('[12:00:01] [Server thread/INFO] [create/NETWORK]: startup info',2),line('[12:00:02] [Server thread/DEBUG] [other/LOGGER]: repeated heartbeat',3),line('[12:00:03] [Server thread/ERROR] [create/NETWORK]: important error',4)];
  await page.route('**/api/**',async route=>{
-  const path=new URL(route.request().url()).pathname;let result:any={};
+  const path=new URL(route.request().url()).pathname;let result:any=fallback(path);
   if(path==='/api/auth/session')result={appVersion:'test',user:{id:'viewer',name:'Viewer',owner:false,permissions:{test:'VIEWER'}},csrf:'csrf',origin:'http://127.0.0.1:8792',publicOrigin:'',setupRequired:false};
   else if(path==='/api/instances')result=[{config:{id:'test',name:'Filters',loader:'NeoForge',minecraft:'1.21.1',loaderVersion:'21.1.249',port:25565,memoryMb:512,javaPath:'/java'},state:'RUNNING',pid:1,resources:null}];
   else if(path==='/api/log-filters/test'){
    if(route.request().method()==='PUT'){const payload=route.request().postDataJSON();expect(payload.revision).toBe(saved.revision);saved={config:payload.config,revision:saved.revision+1};saves++;}
    result=saved;
   }
-  else if(path.endsWith('/event-page')){const after=Number(new URL(route.request().url()).searchParams.get('after')||0);result={events:events.filter(e=>e.seq>after),hasOlder:false};}
+  else if(path.endsWith('/log-window'))result=logWindow(events,new URL(route.request().url()));
   await route.fulfill({json:result});
  });
- await page.goto('/');await expect(page.locator('.virtual-log')).toHaveCount(4);await page.getByText('로그 표시 필터',{exact:true}).click();
+ await page.goto('/');await page.getByRole('button',{name:'원문 줄 보기'}).click();await expect(page.locator('.virtual-log')).toHaveCount(4);await page.getByText('로그 표시 필터',{exact:true}).click();
  const editor=page.locator('.log-filter-settings');await expect(editor.getByLabel('제외할 모드·로거')).toBeEnabled();await editor.getByLabel('제외할 모드·로거').fill('create');await editor.getByLabel('제외할 키워드').fill('repeated heartbeat');await editor.getByRole('button',{name:'필터 적용',exact:true}).click();
  await expect(page.locator('.virtual-log')).toHaveCount(2);await expect(page.getByText('important error',{exact:false})).toBeVisible();
  await editor.getByLabel('필터 이름',{exact:true}).fill('디버그 소음 숨기기');await editor.getByRole('button',{name:'이름으로 필터 저장'}).click();await expect.poll(()=>saves).toBe(1);
- await page.reload();await expect(page.locator('.virtual-log')).toHaveCount(2);await page.locator('.log-filter-settings summary').click();
+ await page.reload();await page.getByRole('button',{name:'원문 줄 보기'}).click();await expect(page.locator('.virtual-log')).toHaveCount(2);await page.locator('.log-filter-settings summary').click();
  await expect(page.getByLabel('저장된 로그 필터')).toHaveValue(saved.config.activeId);
  await page.getByLabel('표시 필터 사용').uncheck();await expect(page.locator('.virtual-log')).toHaveCount(4);expect(events).toHaveLength(4);
  await page.getByLabel('표시 필터 사용').check();await expect(page.locator('.virtual-log')).toHaveCount(2);

@@ -4,9 +4,9 @@ test('installed app switches profile folder without moving data and persists upd
  const home=process.env.SM_DESKTOP_HOME||'';expect(home.startsWith('/tmp/servermanager-desktop.')).toBe(true);
  const cdp=await context.newCDPSession(page);await cdp.send('WebAuthn.enable');await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
  await page.goto('/');await page.getByLabel('등록 코드').fill((await readFile(home+'/profiles/security/setup-code.txt','utf8')).trim());await page.getByRole('button',{name:'패스키 등록',exact:true}).click();
- await expect(page.getByRole('button',{name:'계정과 보안',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'시스템',exact:true})).toBeVisible();
  const before=await readFile(home+'/profiles/security/accounts.json','utf8');
- await page.getByRole('button',{name:'계정과 보안',exact:true}).click();
+ await page.getByRole('button',{name:'시스템',exact:true}).click();
  const toggle=page.getByLabel('자동 업데이트',{exact:true});await expect(toggle).toBeEnabled();await expect(toggle).toBeChecked();await toggle.uncheck();await expect(toggle).not.toBeChecked();await expect(toggle).toBeEnabled();await access(home+'/updates-disabled');
  const selected=(await realpath(home))+'/Different profiles & worlds';await page.getByLabel('프로필 폴더 절대 경로').fill(selected);
  page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'저장 위치 변경',exact:true}).click();

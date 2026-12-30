@@ -1,7 +1,6 @@
 package local.servermanager
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -35,7 +34,7 @@ class DiscordMusicLibraryStore(private val directory:Path?=null) {
             directory.createDirectories()
             Files.setPosixFilePermissions(directory,PosixFilePermissions.fromString("rwx------"))
         }
-        guilds=if(path!=null && Files.exists(path,NOFOLLOW_LINKS)) mapper.readValue(path.readBytes()) else mutableMapOf()
+        guilds=path?.let {mapper.loadOptional(it,"Discord 음악 재생목록") {mutableMapOf()}} ?: mutableMapOf()
         guilds.forEach { (id,data) ->
             require(snowflake(id)) { "Discord 서버 ID를 확인하세요." }
             require(data.playlists.size<=50 && data.stats.size<=1000) { "음악 라이브러리 제한을 초과했습니다." }

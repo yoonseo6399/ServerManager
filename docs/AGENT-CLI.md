@@ -1,7 +1,11 @@
-# sm-agent: agent CLI (v1, read-only + import dry run)
+# sm-agent: agent CLI (v1)
+
+[Discord collaboration](DISCORD_COLLABORATION.md) uses separate, finite or explicitly non-expiring credentials with explicit channel grants. The diagnostic setup below grants no Discord access.
 
 `sm-agent` lets an automated agent read ServerManager status with a **separate machine identity**, issued by an owner.
 The human web/passkey flow is unchanged: agent tokens cannot reach any human endpoint, and session cookies are never accepted on agent endpoints.
+
+[Host-local administration](LOCAL_ADMIN.md) requires an explicitly enabled, same-UID Unix socket. No HTTP token grants local management rights.
 
 ## Safety model
 
@@ -10,7 +14,7 @@ The human web/passkey flow is unchanged: agent tokens cannot reach any human end
 | Default | Off. The server must run with `SERVER_MANAGER_AGENT_API_ENABLED=true`, otherwise every agent call returns `503 agent_api_disabled`. |
 | Issuer | Owners only, with CSRF and a passkey check within the last 5 minutes (`POST /api/admin/agent-credentials`). |
 | Lifetime | 5 to 1440 minutes (default 60). At most 20 active credentials. |
-| Scopes | `instances:read` (default), `runners:read`, `logs:read`, `import:plan` (dry run). No write scopes exist. |
+| Scopes | `instances:read` (default), `runners:read`, `logs:read`, `import:plan` (dry run). These diagnostic scopes cannot send messages or modify servers. |
 | Allow-lists | Explicit server and runner ids. Effective access = allow-list ∩ the issuing owner's *current* access. Unknown and non-permitted ids get the same `403 instance_not_permitted`. |
 | Revocation | `DELETE /api/admin/agent-credentials/{id}`, `POST .../revoke-all {"confirm":true}`. A credential is also invalidated if its issuing owner is disabled or demoted, or their session epoch changes (for example "revoke all sessions" or passkey removal). |
 | Storage | Only SHA-256 hashes, in `security/agent-cli/credentials.json` (0600). The token is shown once at issuance. |

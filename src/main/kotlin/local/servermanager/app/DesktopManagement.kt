@@ -18,7 +18,6 @@ import org.springframework.http.HttpStatus
 import java.nio.file.*
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
-import kotlin.concurrent.write
 import kotlin.concurrent.thread
 import kotlin.io.path.*
 
@@ -59,6 +58,8 @@ class DesktopLifecycle(private val manager:ServerManager,private val context:Con
     }
     fun idle()=manager.list().all { it["pid"]==null && it["diagnosticActive"]!=true && it["modBusy"]!=true && it["state"] in setOf("NEW","STOPPED","FAILED","IMPORT_FAILED") }
     val updates by lazy {UpdateCoordinator(home)}
+    /** The resident game host may still run from an older package than this app. */
+    internal fun hostVersion():String?=GameHostClient.readEndpoint(manager.root.resolve("game-host"))?.version
     val runningVersion:String by lazy {javaClass.getResourceAsStream("/app-version.txt")!!.bufferedReader().use {it.readText().trim()}}
     fun updateDecision(targetMinHost:Int=1,targetMaxHost:Int=1):UpdateDecision {
         // Storage relocation still uses idle(); only an app replacement may leave proven host-owned games running.
@@ -92,7 +93,10 @@ class DesktopLifecycle(private val manager:ServerManager,private val context:Con
     fun restartWhenIdle() { check(supervised) { "자동 재시작은 설치 앱에서만 지원합니다" };requested=true }
     @Scheduled(fixedDelay=3000) fun restart() {
         if(!requested||stopping||(!manualRequested&&!home.resolve("updates/pending.txt").exists()&&!home.resolve("pending-data-location.txt").exists()))return
-        gate.write {
+        // Waiting for the lock would hold back every new change request, including a server stop, until the longest running upload has ended.
+        val exclusive=gate.writeLock()
+        if(!exclusive.tryLock())return
+        try {
             val relocation=home.resolve("pending-data-location.txt").exists()
             val target=home.resolve("updates/pending.txt").takeIf {it.exists()}?.readText()?.trim()
             if(manualRequested && (relocation || target!=null)) {
@@ -109,7 +113,7 @@ class DesktopLifecycle(private val manager:ServerManager,private val context:Con
             }
             if(manualRequested)manualStage="RESTARTING" else updates.update(UpdateComponents.MANAGER_APP,runningVersion,target,"APPLYING",message="게임 상주 서비스는 유지하고 관리 앱을 교체합니다")
             stopping=true
-        }
+        } finally {exclusive.unlock()}
         thread(name="desktop-restart",isDaemon=false) { Thread.sleep(700);if(!manualRequested)updates.update(UpdateComponents.MANAGER_APP,runningVersion,updates.current(UpdateComponents.MANAGER_APP)?.target,"RECONNECTING");restartProcess() }
     }
 }
@@ -127,6 +131,7 @@ class StorageApi(private val manager:ServerManager,private val desktop:DesktopLi
     @GetMapping fun status()=mapOf("supported" to desktop.supervised,"path" to manager.root.toString(),"pending" to desktop.home.resolve("pending-data-location.txt").takeIf { desktop.supervised&&it.exists() }?.readText()?.trim())
     @PutMapping fun change(@RequestBody body:StorageRequest,req:HttpServletRequest):Map<String,Any> {
         freshDesktop(req);check(desktop.supervised) { "저장 위치 변경은 설치 앱에서 지원합니다" };check(desktop.idle()) { "모든 서버와 설치 작업을 정지한 뒤 변경하세요" }
+        check(manager.unreadableServers().isEmpty()) { "읽지 못한 서버 폴더가 있어 저장 위치를 바꿀 수 없습니다. 먼저 해당 서버의 설정 파일을 복구하세요" }
         val next=validateProfileDirectory(body.path);require(next!=manager.root.toRealPath()) { "이미 사용 중인 폴더입니다" }
         atomicText(desktop.home.resolve("pending-data-location.txt"),next.toString());desktop.restartWhenIdle()
         return mapOf("restarting" to true,"path" to next.toString())

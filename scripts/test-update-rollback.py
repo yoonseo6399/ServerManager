@@ -76,6 +76,11 @@ with tempfile.TemporaryDirectory(prefix='sm-rollback-test-') as folder:
   finally:stop(proc)
   home=root/(name+'-failed');staged(home);(home/'fail-version').write_text('0.6.1');proc=launch(home,app,runner)
   try:
-   wait(lambda:(home/'failed-update-version.txt').exists());wait(lambda:started(home,'0.6.2'));assert (home/'failed-update-version.txt').read_text()=='0.6.1';assert (home/'identity-preserved.txt').read_text()=='original identity'
+   if runner:
+    wait(lambda:(home/'updates/hold-0.6.1.txt').exists(),timeout=45)
+    assert (home/'updates/hold-0.6.1.txt').read_text()=='EARLY_EXIT' and not (home/'failed-update-version.txt').exists()
+   else:
+    wait(lambda:(home/'failed-update-version.txt').exists());assert (home/'failed-update-version.txt').read_text()=='0.6.1'
+   wait(lambda:started(home,'0.6.2'));assert (home/'identity-preserved.txt').read_text()=='original identity'
   finally:stop(proc)
   print(name+': approved downgrade below bundled version, restart persistence, tamper rejection, unapproved downgrade refusal and failed-start recovery passed',flush=True)

@@ -33,7 +33,7 @@ internal class AssistantTask(val id:String,val actor:String,val purpose:String,v
 class AssistantEngine(private val profile:Path,private val allowed:(String)->Boolean,
     private val local:(QwenConfig,String)->String,private val review:(MainAgentConfig,String)->String,private val now:()->Instant={Instant.now()}) :AutoCloseable {
     private val mapper=jacksonObjectMapper();private val policyFile=profile.resolve("security/assistant-policy.json")
-    @Volatile private var policy=if(policyFile.exists())mapper.readValue<AssistantPolicy>(policyFile.readText()) else AssistantPolicy()
+    @Volatile private var policy=mapper.loadOptional(policyFile,"비서 작업 폴더 허용") {AssistantPolicy()}
     private val tasks=ConcurrentHashMap<String,AssistantTask>();private val worker=Executors.newSingleThreadExecutor()
     private val busy=java.util.concurrent.atomic.AtomicBoolean(false)
     private val deadlines=Executors.newSingleThreadScheduledExecutor()

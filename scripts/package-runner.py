@@ -35,6 +35,7 @@ def copy_common(target):
 
 def guide(folder,gui,platform):
     start=('Server Manager Runner Installer.app' if platform=='mac' else 'Setup.cmd') if gui else ('터미널에서 ./install.command' if platform=='mac' else '터미널에서 install.cmd')
+    stop='터미널에서 launchctl bootout gui/$(id -u)/local.servermanager.runner' if platform=='mac' else "작업 스케줄러에서 ServerManagerRunner를 '사용 안 함'으로 바꾸고 컴퓨터를 다시 시작"
     (folder/'먼저 읽어주세요.txt').write_text(f'''Server Manager Runner {VERSION} · {'UI' if gui else 'CLI'} 설치판
 
 1. ZIP 전체를 풀어주세요. ZIP 안에서 파일 하나만 실행하지 마세요.
@@ -59,6 +60,7 @@ Windows x64, Mac Intel·Apple Silicon 지원. 관리자 권한은 요청하지 �
 등록 코드는 기기 등록용 일회용 코드이며 패스키 비밀키를 복사하지 않습니다.
 기존 등록·월드·설정은 ~/.servermanager-runner에 유지됩니다.
 실행 중인 실행기는 설치기가 강제 종료하지 않습니다. 게임을 정상 종료하고 실행기를 종료한 뒤 재설치하세요.
+실행기 종료: {stop}
 개발 빌드는 Apple 공증 / Windows Authenticode 서명이 없습니다. 조직 정책이 차단하면 관리자에게 문의하세요.
 상시 내부 SSH (선택, 기본 OFF): 실행기 설치자가 동일 실행기 계정으로
 standing-ssh-consent.command allow 접속자.pub (Mac) 또는 standing-ssh-consent.cmd allow 접속자.pub (Windows)
