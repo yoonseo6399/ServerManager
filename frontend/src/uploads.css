@@ -3,5 +3,7 @@ dialog.pack-modal.native-dialog{position:fixed;inset:0;margin:auto;max-height:90
 
 .upload-progress.failed{border-color:#cb7e7e}.upload-progress.failed strong{color:#f2b4b4}
 
-dialog.pack-modal .modal-actions{position:sticky;bottom:0;background:#1d2b32;padding:12px 0 2px;z-index:1}
+/* The bar stops above the dialog padding (30px, 20px on phones). The shadow fills that space so that no scrolled content shows below the bar; content after the bar stays above it. */
+dialog.pack-modal .modal-actions{position:sticky;bottom:0;background:#1d2b32;padding:12px 0 2px;z-index:1;box-shadow:0 30px 0 #1d2b32}
+dialog.pack-modal .dialog-fields~*{position:relative;z-index:2}
 .alert.pack-error{display:block;overflow-wrap:anywhere}.pack-error.severe{border-color:#e06a6a}.pack-error-facts{display:grid;gap:6px;margin:10px 0 0;font-size:12px}.pack-error-facts>div{display:grid;grid-template-columns:110px 1fr;gap:8px}.pack-error-facts dt{color:#9fb0c2}.pack-error-facts dd{margin:0}.pack-error-facts ul{margin:0;padding-left:18px}@media(max-width:520px){.pack-error-facts>div{grid-template-columns:1fr;gap:2px}}

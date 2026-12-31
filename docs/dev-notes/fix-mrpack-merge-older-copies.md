@@ -44,7 +44,7 @@
 | `ModIdentityRealJarTest` | `SM_REAL_MOD_JARS`로 폴더를 정할 때만. 실제 JAR을 JDK의 ZIP 읽기와 비교 |
 | `PackUpdateProbeTest` | `PACK_PROBE_OUT`을 정할 때만. 판정 없이 동작을 기록 |
 
-2027-01-01 결과: `PackMergeUpdateTest` 22개, `PackUpdatesTest` 6개, `PackUpdateApiAccessTest` 1개가 통과했다. 안전장치 다섯 개(이름 충돌 거절, 전부 채워졌는지 확인, 꺼 둔 모드 제외, 되돌린 파일 비교, 시작 차단)를 사본에서 빼고 돌리면 각각 실패한다. `ModIdentityRealJarTest`는 폴더를 정하지 않아 건너뛰었다. 브라우저 시험은 모드 묶음 86개가 통과했고, 창 그림 9장에서 새 문구가 잘리거나 겹치지 않았다. 창 아래 단추 줄 밑으로 목록이 조금 비쳐 보이는 것은 beta.67과 같다.
+2027-01-01 결과: `PackMergeUpdateTest` 22개, `PackUpdatesTest` 6개, `PackUpdateApiAccessTest` 1개가 통과했다. 안전장치 다섯 개(이름 충돌 거절, 전부 채워졌는지 확인, 꺼 둔 모드 제외, 되돌린 파일 비교, 시작 차단)를 사본에서 빼고 돌리면 각각 실패한다. `ModIdentityRealJarTest`는 폴더를 정하지 않아 건너뛰었다. 브라우저 시험은 모드 묶음 86개가 통과했고, 창 그림 9장에서 새 문구가 잘리거나 겹치지 않았다. 창 아래 단추 줄 밑으로 목록이 비쳐 보이던 것은 그 뒤에 고쳤다([candidate-after-beta.67.md](candidate-after-beta.67.md)).
 
 ## 남은 위험
 
