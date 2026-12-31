@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito.*
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.net.BindException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -43,9 +44,18 @@ class RunnerConnectionTest {
     private val key by lazy {Base64.getUrlEncoder().withoutPadding().encodeToString(KeyPairGenerator.getInstance("Ed25519").generateKeyPair().private.encoded)}
     private fun agent(url:String,home:Path=this.home)=RunnerAgent(home,RunnerIdentity(url,"device","fixture",key,"MAC"))
 
+    /**
+     * A manager that starts again uses its old port. A process that the agent starts in that moment (it asks every Java for its version)
+     * has a copy of the listener that was just closed, and gives it up some milliseconds later.
+     */
+    private fun listener(port:Int):ServerSocket {
+        val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
+        while(true)try {return ServerSocket(port,1,InetAddress.getLoopbackAddress())} catch(e:BindException){if(System.nanoTime()>end)throw e;Thread.sleep(5)}
+    }
+
     /** The manager's end of the connection, reduced to what the tests need. */
     private inner class Manager(port:Int=0):AutoCloseable {
-        private val server=ServerSocket(port,1,InetAddress.getLoopbackAddress());val port=server.localPort
+        private val server=listener(port);val port=server.localPort
         val url="ws://127.0.0.1:${server.localPort}"
         val received=CopyOnWriteArrayList<RunnerMessage>()
         val ended=CountDownLatch(1)

@@ -25,7 +25,7 @@ class VoiceChatRelayTest {
     }
     private class Fixture:AutoCloseable {
         val a=Game("A:");val b=Game("B:");val relay=UUID.randomUUID().toString();val agentId=UUID.randomUUID().toString();val secret=DirectRelayCrypto.newSecret()
-        val hub=DirectRelayHub(relay,secret);val publicA=DatagramSocket(0).use {it.localPort};val publicB=DatagramSocket(0).use {it.localPort};val players=CopyOnWriteArrayList<Socket>()
+        val hub=DirectRelayHub(relay,secret);val publicA=freeUdpPort();val publicB=freeUdpPort();val players=CopyOnWriteArrayList<Socket>()
         val targets=CopyOnWriteArrayList(listOf(VoiceChatTarget("a",a.udp.localPort,"localhost:$publicA"),VoiceChatTarget("b",b.udp.localPort,"localhost:$publicB")))
         val agent:DirectRelayAgent
         init {

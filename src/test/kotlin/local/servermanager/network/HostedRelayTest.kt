@@ -21,7 +21,7 @@ class HostedRelayTest {
     private fun <T:AutoCloseable> T.track():T{closeables.add(this);return this}
     private val mapper=jacksonObjectMapper()
     private fun javaBin()=Path.of(System.getProperty("java.home"),"bin","java").toString()
-    private fun await(m:String,t:Long=15000,tick:()->Unit={},c:()->Boolean){val end=System.currentTimeMillis()+t;while(true){tick();if(c())return;assertTrue(System.currentTimeMillis()<end,m);Thread.sleep(40)}}
+    private fun await(m:String,t:Long=15000,tick:()->Unit={},why:()->Any?={null},c:()->Boolean){val end=System.currentTimeMillis()+t;while(true){tick();if(c())return;if(System.currentTimeMillis()>=end)fail(listOfNotNull(m,why()).joinToString(": "));Thread.sleep(40)}}
     private fun varint(o:ByteArrayOutputStream,v0:Int){var v=v0;while(true){if(v and 0x7f.inv()==0){o.write(v);return};o.write(v and 0x7f or 0x80);v=v ushr 7}}
     private fun handshake(host:String):ByteArray {val b=ByteArrayOutputStream();varint(b,0);varint(b,767);val n=host.toByteArray();varint(b,n.size);b.write(n);b.write(0x63);b.write(0xdd);varint(b,2);val p=ByteArrayOutputStream();varint(p,b.size());b.writeTo(p);return p.toByteArray()}
     private fun roundTrip(s:Socket,text:String):Boolean {s.getOutputStream().write(text.toByteArray());s.getOutputStream().flush();val b=ByteArray(text.length);var n=0;while(n<b.size){val r=s.getInputStream().read(b,n,b.size-n);if(r<0)return false;n+=r};return String(b)==text}
@@ -82,7 +82,7 @@ class HostedRelayTest {
         attachControllers("v1")
         await("consent seen",c={manager.consent(relayId)?.allowed==true})
         manager.save(DirectRelaySave(DirectRelayConfig(true,relayId,null,securePort,"127.0.0.1","relay.example.com"),store.revision()))
-        await("relay ready",tick={manager.reconcile()}){manager.isReady(relayId)}
+        await("relay ready",tick={manager.reconcile()},why={"relay ${manager.diagnostics(relayId)}, game runner ${manager.diagnostics(agentId)}"}){manager.isReady(relayId)}
         val live=Socket("127.0.0.1",gamePort).apply {soTimeout=8000};live.getOutputStream().write(handshake(host));live.getOutputStream().flush();live.getInputStream().readNBytes(handshake(host).size)
         assertTrue(roundTrip(live,"before-update"))
         // Every control layer goes away (both updates at once). The hosts keep the game, the hub and the tunnel.
@@ -94,7 +94,7 @@ class HostedRelayTest {
         assertTrue(runCatching {during.getInputStream().readNBytes(handshake(host).size).size}.getOrDefault(0)>0,"approved tunnel still serves new players while the manager side is away")
         during.close()
         attachControllers("v2")
-        await("manager sees the hosts again",tick={manager.reconcile()}){manager.isReady(relayId)}
+        await("manager sees the hosts again",tick={manager.reconcile()},why={"relay ${manager.diagnostics(relayId)}, game runner ${manager.diagnostics(agentId)}"}){manager.isReady(relayId)}
         assertTrue(roundTrip(live,"after-update"))
         assertEquals(1,Files.readAllLines(gameDir/"launches.txt").count {it.isNotBlank()},"the game was never restarted")
         live.close()
@@ -134,7 +134,7 @@ class HostedRelayTest {
         val bridge=env.getValue("SM_SABLE_BRIDGE_PORT");val key=env.getValue("SM_SABLE_BRIDGE_KEY")
         val started=clients.getValue(agentId).start(inst,listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",gameDir.toString(),"chatter"),gameDir,System.getenv()+env.filterKeys {it.startsWith("SM_")},port=echo.localPort)
         try {
-            await("UDP-ready host",tick={manager.reconcile()}){manager.isReady(relayId)}
+            await("UDP-ready host",tick={manager.reconcile()},why={"relay ${manager.diagnostics(relayId)}, game runner ${manager.diagnostics(agentId)}"}){manager.isReady(relayId)}
             Socket("127.0.0.1",gamePort).use {player->
                 player.soTimeout=4000;val hello=handshake(host);player.getOutputStream().write(hello);player.getOutputStream().flush();assertContentEquals(hello,player.getInputStream().readNBytes(hello.size))
                 val token=UUID.randomUUID().toString()
@@ -148,7 +148,7 @@ class HostedRelayTest {
                     Thread.sleep(200)
                     assertContentEquals(byteArrayOf(0,42),exchange(byteArrayOf(5)),"UDP bypasses manager and detached controllers")
                     assertTrue(roundTrip(player,"TCP survives too"))
-                    attach();await("controller reattached",tick={manager.reconcile()}){manager.isReady(relayId)}
+                    attach();await("controller reattached",tick={manager.reconcile()},why={"relay ${manager.diagnostics(relayId)}, game runner ${manager.diagnostics(agentId)}"}){manager.isReady(relayId)}
                     assertContentEquals(byteArrayOf(0,42),exchange(byteArrayOf(5)))
                     // The same resident helper endpoint and key remain valid after reattachment.
                     val token2=UUID.randomUUID().toString()

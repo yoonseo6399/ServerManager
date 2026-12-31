@@ -16,7 +16,7 @@ class SableRelayTest {
         active["mac" to 1]=SableRoute("alpha",loopback);active["win" to 2]=SableRoute("beta",loopback)
         val frames=Collections.synchronizedList(mutableListOf<Pair<String,ByteArray>>())
         SableRelay({r,s->active[r to s]},{r,b->frames.add(r to b);true}).use {relay->
-            val publicPort=DatagramSocket(0).use {it.localPort};relay.listen(publicPort)
+            val publicPort=freeUdpPort();relay.listen(publicPort)
             val a=UUID.randomUUID();val b=UUID.randomUUID()
             assertFalse(relay.register("win",1,"alpha",a));assertFalse(relay.register("mac",1,"beta",a))
             assertTrue(relay.register("mac",1,"alpha",a));assertTrue(relay.register("win",2,"beta",b))
@@ -49,7 +49,7 @@ class SableRelayTest {
     @Test fun `bad authentication never produces traffic and rate limits valid clients`() {
         var count=0
         SableRelay({_,_->SableRoute("a",loopback)},{_,_->count++;true}).use {relay->
-            relay.listen(DatagramSocket(0).use {it.localPort})
+            relay.listen(freeUdpPort())
             val token=UUID.randomUUID();assertTrue(relay.register("r",1,"a",token))
             val peer=InetSocketAddress(loopback,12345)
             assertFalse(relay.receive(peer,auth(token)+0));assertFalse(relay.receive(peer,byteArrayOf(3,127)))
@@ -62,7 +62,7 @@ class SableRelayTest {
     @Test fun `public UDP socket receives authentication without replying to unauthenticated senders`() {
         val received=AtomicBoolean()
         SableRelay({_,_->SableRoute("a",loopback)},{_,_->received.set(true);true}).use {relay->
-            val port=DatagramSocket(0).use {it.localPort};relay.listen(port)
+            val port=freeUdpPort();relay.listen(port)
             val token=UUID.randomUUID();assertTrue(relay.register("r",1,"a",token))
             DatagramSocket().use {client->
                 client.soTimeout=100;val bad=auth(UUID.randomUUID());client.send(DatagramPacket(bad,bad.size,loopback,port))
