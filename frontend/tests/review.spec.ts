@@ -104,6 +104,13 @@ test('file error offers retry without pretending empty',async({page})=>{
  fail=false;await page.getByRole('button',{name:'파일 목록 다시 시도'}).click();await expect(page.getByText('비어 있는 폴더입니다.')).toBeVisible();
 });
 
+test('no control of the create dialog turns off by itself after it opened',async({page})=>{
+ await fixture(page);let answer=()=>{};const held=new Promise<void>(done=>{answer=done;});await page.route('**/api/version-catalog*',async r=>{await held;await r.fulfill({json:{versions:['21.1.264']}});});
+ await page.evaluate(()=>{const off:string[]=[];(window as unknown as {off:string[]}).off=off;new MutationObserver(rows=>rows.forEach(r=>{const e=r.target as HTMLButtonElement;if(r.oldValue===null&&e.disabled&&e.closest('dialog'))off.push(e.getAttribute('aria-label')||e.textContent||e.tagName);})).observe(document.body,{subtree:true,attributes:true,attributeFilter:['disabled'],attributeOldValue:true});});
+ await page.getByRole('button',{name:'서버 만들기',exact:true}).click();const refresh=page.getByRole('button',{name:'버전 다시 조회'});
+ await expect(refresh).toBeDisabled();answer();await expect(refresh).toBeEnabled();expect(await page.evaluate(()=>(window as unknown as {off:string[]}).off)).toEqual([]);
+});
+
 test('modal traps keyboard focus and restores trigger on Escape',async({page})=>{
  await fixture(page);const trigger=page.getByRole('button',{name:'서버 만들기',exact:true});await trigger.click();const dialog=page.getByRole('dialog',{name:'새로운 서버 만들기'});await expect(dialog).toBeVisible();
  for(let i=0;i<22;i++){await page.keyboard.press('Shift+Tab');expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);}

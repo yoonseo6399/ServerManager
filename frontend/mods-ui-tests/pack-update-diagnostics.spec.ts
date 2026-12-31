@@ -53,6 +53,7 @@ test('merge lists metadata-identified older versions, keeps unidentified files, 
  await expect(modal).toContainText('모드 ID 미확인 · 유지 · 1개');await expect(modal).toContainText('mods/broken-unknown.jar');
  await modal.getByLabel('같은 모드 ID의 이전 버전 파일 교체',{exact:false}).uncheck();await expect(modal).toContainText('교체할 이전 버전 (삭제) · 0개');await expect(modal).toContainText('중복되어 서버가 시작하지 않을 수');
  await modal.getByLabel('같은 모드 ID의 이전 버전 파일 교체',{exact:false}).check();
+ await modal.evaluate(node=>{node.scrollTop=node.scrollHeight;});await expect(modal.getByText('교체할 이전 버전 (삭제) · 2개')).toBeInViewport({ratio:1});await modal.screenshot({path:'test-results/pack-update-merge-preview.png'});
  const refreshed=page.waitForRequest(r=>r.url().includes('/mods')&&r.method()==='GET'&&Date.now()>0);
  await modal.getByRole('button',{name:'이 방법으로 업데이트'}).click();
  await expect(modal.getByRole('status')).toContainText('원본 백업 후 업데이트합니다');
