@@ -208,11 +208,14 @@ class GameHostService(private val home:Path,private val version:String,private v
                 val existing=controller
                 if(existing!=null && !existing.socket.isClosed && !existing.leaseExpired()){raw(mapOf("t" to "reject","reason" to "CONTROLLER_ACTIVE"));return}
                 existing?.close()
-                me=Controller(socket,controllerId).also {next->controller=next;io.execute {next.writeLoop()}}
+                // From here on only the controller's own queue writes. The greeting is its first entry: a game may print at any moment.
+                // One that ends meanwhile is in the greeting or reported after it: pump() takes this lock, in persist(), before it reports an end.
+                me=Controller(socket,controllerId).also {next->
+                    next.send(mapOf("t" to "welcome","protocol" to protocol,"version" to version,"pid" to ProcessHandle.current().pid(),"java" to System.getProperty("java.runtime.version"),"caps" to listOf("replace-drain","udp-port-reservations","exact-exit-ack"),"instances" to statuses()))
+                    controller=next;io.execute {next.writeLoop()}
+                }
             }
             val c=me!!;socket.soTimeout=0
-            // Replace the raw writer with the controller's serialized one for everything after this point.
-            c.send(mapOf("t" to "welcome","protocol" to protocol,"version" to version,"pid" to ProcessHandle.current().pid(),"java" to System.getProperty("java.runtime.version"),"caps" to listOf("replace-drain","udp-port-reservations","exact-exit-ack"),"instances" to statuses()))
             while(!closed) {
                 val line=readLine(reader) ?: break
                 c.lastPong=System.nanoTime()
@@ -491,7 +494,14 @@ class GameHostClient private constructor(private val socket:Socket,private val r
                 val proof=GameHostProtocol.hmac(Base64.getUrlDecoder().decode(endpoint.secret),"gh-hello".toByteArray(),nonce)
                 val out=socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
                 out.write(mapper.writeValueAsString(mapOf("t" to "hello","protocol" to protocol,"minHost" to minHost,"controller" to controllerId,"proof" to Base64.getEncoder().encodeToString(proof))));out.write("\n");out.flush()
-                val reply=mapper.readTree(reader.readLine() ?: throw GameHostRejected("CLOSED"))
+                fun answer()=mapper.readTree(reader.readLine() ?: throw GameHostRejected("CLOSED"))
+                // Hosts up to 0.7.0-beta.67 can send output of a running game or a ping ahead of the greeting. Taken for the greeting, it
+                // left this side without the version, protocol and features of the host. The replay and the status requests have it again.
+                val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);var reply=answer()
+                while(reply.path("t").asText() !in setOf("welcome","reject")) {
+                    if(System.nanoTime()>end)throw java.io.IOException("서비스 응답 시간 초과")
+                    reply=answer()
+                }
                 if(reply.path("t").asText()=="reject")throw GameHostRejected(reply.path("reason").asText("REJECTED"))
                 socket.soTimeout=0
                 return GameHostClient(socket,reader,controllerId).also {it.accept(reply)}

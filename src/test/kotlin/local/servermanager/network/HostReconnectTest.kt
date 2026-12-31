@@ -115,6 +115,39 @@ class HostReconnectTest {
         await("the next controller takes over"){"echo:still here" in lines}
     }
 
+    /** Hosts up to 0.7.0-beta.67 can send this order: the connection counts as the controller a moment before it is greeted. */
+    @Test fun `output ahead of the greeting is not taken for the greeting`() {
+        val home=Files.createTempDirectory("reconnect-home");val mapper=jacksonObjectMapper();val server=localServer().track()
+        home.resolve("host").createDirectories().resolve("endpoint.json").writeText(mapper.writeValueAsString(HostEndpoint(server.localPort,"c2VjcmV0",1,"old",1,1)))
+        Thread({runCatching {server.accept().use {socket->
+            val reader=socket.getInputStream().bufferedReader();val writer=socket.getOutputStream().bufferedWriter()
+            fun send(message:Map<String,Any?>){writer.write(mapper.writeValueAsString(message)+"\n");writer.flush()}
+            send(mapOf("t" to "challenge","nonce" to Base64.getEncoder().encodeToString(ByteArray(24))));reader.readLine()
+            send(mapOf("t" to "console","id" to "srv","seq" to 7,"line" to "tick 7"));send(mapOf("t" to "ping"))
+            send(mapOf("t" to "welcome","protocol" to 1,"version" to "old","pid" to 1,"caps" to listOf("exact-exit-ack"),"instances" to emptyList<Any>()))
+            reader.readLine() // until the controller leaves
+        }}},"old-host").apply {isDaemon=true;start()}
+        GameHostClient.connect(home,"c").use {client->
+            assertEquals("old",client.hostVersion);assertEquals(1,client.hostProtocol);assertEquals(setOf("exact-exit-ack"),client.hostCaps)
+        }
+    }
+
+    @Test fun `a new controller is greeted before it hears a busy game`() {
+        val (service,home)=host();val game=Files.createTempDirectory("reconnect-game");val mapper=jacksonObjectMapper();val endpoint=GameHostClient.readEndpoint(home)!!
+        GameHostClient.connect(home,"seed").use {pids.add(it.start("srv",command(game,"burst"),game,System.getenv()).process.pid())}
+        repeat(40) {round->
+            await("the host noticed that the last controller left"){!service.controllerAttached()}
+            Socket("127.0.0.1",endpoint.port).use {socket->
+                val reader=socket.getInputStream().bufferedReader();val writer=socket.getOutputStream().bufferedWriter()
+                val nonce=Base64.getDecoder().decode(mapper.readTree(reader.readLine()).path("nonce").asText())
+                val proof=GameHostProtocol.hmac(Base64.getUrlDecoder().decode(endpoint.secret),"gh-hello".toByteArray(),nonce)
+                writer.write(mapper.writeValueAsString(mapOf("t" to "hello","protocol" to 1,"minHost" to 1,"controller" to "c$round","proof" to Base64.getEncoder().encodeToString(proof)))+"\n");writer.flush()
+                assertEquals("welcome",mapper.readTree(reader.readLine()).path("t").asText(),"round $round")
+                assertEquals("console",mapper.readTree(reader.readLine()).path("t").asText(),"the game is busy")
+            }
+        }
+    }
+
     @Test fun `relay output waiting for the manager does not cost the host connection`() {
         val (service,home)=host(lease=1200,ping=200);val games=HostedGames(home,"c",{false},retryMillis=2000).track()
         val manager=CountDownLatch(1);val arrived=CountDownLatch(1)

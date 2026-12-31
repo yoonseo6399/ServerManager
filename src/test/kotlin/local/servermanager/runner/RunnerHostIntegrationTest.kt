@@ -72,7 +72,7 @@ class RunnerHostIntegrationTest {
                 echo("before")
                 home.resolve("updates").createDirectories();home.resolve("updates/pending.txt").writeText("99.0.0")
                 home.resolve("updates/99.0.0").createDirectories();home.resolve("updates/99.0.0/update.properties").writeText("version=99.0.0\ncontroller.minHost=1\ncontroller.maxHost=1\n")
-                input.println("UPDATE");assertTrue(first.waitFor(15,TimeUnit.SECONDS),lines.takeLast(20).joinToString("\n"));assertEquals(0,first.exitValue());assertTrue(lines.contains("UPDATE true"))
+                input.println("UPDATE");assertTrue(first.waitFor(15,TimeUnit.SECONDS),lines.filterNot {"\"type\":\"log\"" in it}.takeLast(20).joinToString("\n"));assertEquals(0,first.exitValue());assertTrue(lines.contains("UPDATE true"))
                 val consoleBefore=ConsolePosition.load(folder.resolve("console.seq"));assertTrue(consoleBefore>0)
                 echo("controller-exited");assertTrue(ProcessHandle.of(pid).orElseThrow().isAlive)
                 // This test stands in for the supervisor, so write the pointers RunnerBootstrap writes when it applies exit 75
