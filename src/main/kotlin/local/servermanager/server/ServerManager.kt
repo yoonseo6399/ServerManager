@@ -705,7 +705,10 @@ class ServerManager {
             checkIdle(r,true,true)
             // Runtime frames can lag behind durable lifecycle state. Never replace an uncompleted run.
             if(i.runnerId!=null)check(!root.resolve(id).resolve("remote-lease").exists()) {"이전 실행의 종료 확인·복사본 접수가 끝나지 않았습니다. 실행 식별자를 보존합니다"}
-            check(if(r.diagnosticActive)session!=null && session==r.diagnosticSession else session==null) {"모드 검사 패널에서 다음 시도를 준비하고 시작하세요"}; require(r.state != "IMPORT_FAILED") { "실패한 팩은 시작할 수 없습니다. 원본 mrpack에서 다시 가져오세요" }; require(eulaAccepted(id)) { "Minecraft EULA에 먼저 동의하세요" }
+            check(if(r.diagnosticActive)session!=null && session==r.diagnosticSession else session==null) {"모드 검사 패널에서 다음 시도를 준비하고 시작하세요"}
+            // A pack update that could not be undone: the mods are in a mixed state. After a restart of this app the same marker shows as IMPORT_FAILED.
+            check(root.resolve(id).resolve("import.pending").takeIf {it.isRegularFile()}?.readText()?.startsWith("pack-update:")!=true) {"이전 mrpack 업데이트 복구가 끝나지 않아 서버를 시작할 수 없습니다"}
+            require(r.state != "IMPORT_FAILED") { "실패한 팩은 시작할 수 없습니다. 원본 mrpack에서 다시 가져오세요" }; require(eulaAccepted(id)) { "Minecraft EULA에 먼저 동의하세요" }
             r.activityVersion++;r.stopReason=null;r.idleCheckPending=false;r.idleRequestId=null;r.startActor=actor;r.restartActor=null
             r.discordError.clear();r.exitError=null;r.exitErrorCaptured=false;r.startNotified=false;r.exitReport=null;r.lastExit=null;r.remoteCloudReady=false;r.remoteWorkerReady=false
             if(!backgroundPending(id)){r.fileTransfer=null;r.transferAuthoritative=false;r.transferMeter.reset()}

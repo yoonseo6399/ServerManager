@@ -42,7 +42,7 @@ object PackFormat {
         val host = uri.host?.lowercase() ?: ""
         require(uri.scheme == "https" && uri.userInfo == null && uri.port in listOf(-1,443) &&
             (host in setOf("cdn.modrinth.com","github.com","raw.githubusercontent.com","gitlab.com","objects.githubusercontent.com","release-assets.githubusercontent.com"))) {
-            "허용되지 않은 모드 다운로드 주소: $value"
+            "허용되지 않은 모드 다운로드 주소: ${PackDiagnostics.sanitize(value,200)}"
         }
         return uri
     }
@@ -100,11 +100,15 @@ object PackFormat {
         }
     }
     fun verify(path: Path, file: PackFile) {
-        require(path.fileSize()==file.fileSize) { "파일 크기 불일치: ${file.path}" }
+        require(path.fileSize()==file.fileSize) { "파일 크기 불일치: ${file.path} (팩 기록 ${file.fileSize} B, 받은 파일 ${path.fileSize()} B)" }
         val sha1=MessageDigest.getInstance("SHA-1");val sha512=MessageDigest.getInstance("SHA-512")
         path.inputStream().use { input -> val buffer=ByteArray(65536);while(true) { val n=input.read(buffer);if(n<0)break;sha1.update(buffer,0,n);sha512.update(buffer,0,n) } }
         fun hex(d:MessageDigest)=d.digest().joinToString("") { "%02x".format(it) }
-        require(hex(sha1).equals(file.hashes["sha1"],true) && hex(sha512).equals(file.hashes["sha512"],true)) { "해시 불일치: ${file.path}" }
+        val actual1=hex(sha1);val actual512=hex(sha512)
+        require(actual1.equals(file.hashes["sha1"],true) && actual512.equals(file.hashes["sha512"],true)) {
+            val (name,expected,actual)=if(!actual512.equals(file.hashes["sha512"],true))Triple("SHA-512",file.hashes["sha512"].orEmpty(),actual512) else Triple("SHA-1",file.hashes["sha1"].orEmpty(),actual1)
+            "해시 불일치: ${file.path} ($name 팩 기록 ${expected.take(12).lowercase()}…, 받은 파일 ${actual.take(12)}…)"
+        }
     }
     fun overrides(archive: Path, target: Path): Set<String> = ZipFile(archive.toFile()).use { zip ->
         val replaced=mutableSetOf<String>()
@@ -247,26 +251,44 @@ class MrpackImporter(private val manager: ServerManager,private val catalog: Mod
     }
     private fun checkStop(token:String) {check(token !in stopRequested) { "가져오기를 취소했습니다" }}
     internal fun downloadVerified(file:PackFile,dest:Path)=download(file,dest)
+    internal class Fetched(val status:Int,val location:String?,val body:java.io.InputStream)
+    /** One HTTP GET without following redirects. Tests replace only this network step. */
+    internal fun fetch(uri:URI):Fetched {
+        val response=http.send(HttpRequest.newBuilder(uri).timeout(Duration.ofMinutes(3)).GET().build(),HttpResponse.BodyHandlers.ofInputStream())
+        return Fetched(response.statusCode(),response.headers().firstValue("Location").orElse(null),response.body())
+    }
     private fun download(file: PackFile,dest: Path) {
-        var error: Exception?=null
+        val errors=mutableListOf<Pair<String,Exception>>()
         for(source in file.downloads) {
+            val host=runCatching {URI(source).host?.lowercase()}.getOrNull() ?: "주소 오류"
             try {
                 var uri=PackFormat.url(source)
                 for(attempt in 0..5) {
-                    val response=http.send(HttpRequest.newBuilder(uri).timeout(Duration.ofMinutes(3)).GET().build(),HttpResponse.BodyHandlers.ofInputStream())
-                    if(response.statusCode() in 300..399) {
-                        response.body().close();check(attempt<5) { "리디렉션 횟수 초과" }
-                        uri=PackFormat.url(uri.resolve(response.headers().firstValue("Location").orElseThrow()).toString());continue
+                    val response=fetch(uri)
+                    if(response.status in 300..399) {
+                        response.body.close();check(attempt<5) { "리디렉션 횟수 초과" }
+                        uri=PackFormat.url(uri.resolve(response.location ?: error("다운로드 HTTP ${response.status} (${uri.host}): 이동 주소 없음")).toString());continue
                     }
-                    response.body().use { body ->
-                        check(response.statusCode()==200) { "다운로드 HTTP ${response.statusCode()}" }
-                        PackFormat.copyBounded(body,dest,file.fileSize)
+                    response.body.use { body ->
+                        check(response.status==200) { "다운로드 HTTP ${response.status} (${uri.host})" }
+                        try { PackFormat.copyBounded(body,dest,file.fileSize) }
+                        catch(e:IllegalArgumentException) { throw IllegalArgumentException("파일 크기 불일치: ${file.path} (팩 기록 ${file.fileSize} B보다 큰 파일을 받음)",e) }
                     }
                     PackFormat.verify(dest,file);return
                 }
-            } catch(e:Exception) { error=e;dest.deleteIfExists() }
+            } catch(e:Exception) { errors+=host to e;dest.deleteIfExists() }
         }
-        throw IllegalStateException("${file.path}: ${error?.message}")
+        throw IllegalStateException("${file.path}: ${errors.joinToString(" / ") {(host,e)->describeDownload(host,e)}.ifEmpty {"다운로드 주소가 없습니다"}}",errors.lastOrNull()?.second)
+    }
+    /** Exceptions such as ConnectException often have no message; never surface a bare "null". */
+    private fun describeDownload(host:String,e:Exception):String = when(e) {
+        is java.net.http.HttpConnectTimeoutException -> "다운로드 연결 시간 초과 ($host)"
+        is java.net.http.HttpTimeoutException -> "다운로드 응답 시간 초과 ($host)"
+        is java.net.UnknownHostException -> "다운로드 연결 실패: 호스트를 찾을 수 없음 ($host)"
+        is java.net.ConnectException -> "다운로드 연결 실패 ($host)"
+        is javax.net.ssl.SSLException -> "다운로드 연결 실패: TLS 오류 ($host)"
+        is java.io.IOException -> "다운로드 연결 실패 ($host): ${e.message ?: e.javaClass.simpleName}"
+        else -> e.message ?: e.javaClass.simpleName
     }
     @PreDestroy fun shutdown() { jobs.shutdownNow() }
 }

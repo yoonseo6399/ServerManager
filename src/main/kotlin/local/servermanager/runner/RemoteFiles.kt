@@ -61,6 +61,11 @@ class RemoteFiles(private val manager:ServerManager) {
         writeUnreserved(id,path,input,revision,limit,onProgress,beforeCommit)
     }
     internal fun revision(id:String,path:String):String=call(id,"STAT",path).path("revision").asText()
+    /** Size and revision of one runner file; reads with that revision fail if the file changes meanwhile. */
+    internal fun stat(id:String,path:String):Pair<Long,String> = call(id,"STAT",path).let {it.path("size").asLong(-1).also {size->require(size>=0)} to it.path("revision").asText()}
+    /** Up to one runner chunk starting at [offset]; uses existing READ so older runners support it. */
+    internal fun readRange(id:String,path:String,offset:Long,revision:String):ByteArray =
+        java.util.Base64.getDecoder().decode(call(id,"READ",path,offset,revision=revision).path("data").asText()).also {check(it.size<=RunnerWorkspace.CHUNK)}
     internal fun writeUnreserved(id:String,path:String,input:InputStream,revision:String?=null,limit:Long=RunnerWorkspace.MAX,onProgress:(Long)->Unit={},beforeCommit:()->Unit={}) {
         onProgress(0)
         val upload=call(id,"WRITE_BEGIN",path,revision=revision).path("uploadId").asText();var offset=0L

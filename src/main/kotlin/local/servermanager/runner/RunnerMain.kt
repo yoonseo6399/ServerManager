@@ -960,7 +960,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 result
                 } finally {preparing.remove(id)}
             }
-        }catch(e:Exception){RunnerMessage("workspace-result",id,"ERROR",token=requestId,detail=e.message?.take(500) ?: "파일 작업 실패")}
+        }catch(e:Exception){RunnerMessage("workspace-result",id,"ERROR",token=requestId,detail=PackDiagnostics.describe(e).take(500).ifBlank {"파일 작업 실패"})}
         if(!late)send(response)
     }
     private fun installServer(id:String,ticket:String,raw:String) {

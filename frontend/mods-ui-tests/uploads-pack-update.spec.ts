@@ -61,7 +61,7 @@ test('pack update dialog previews all changes and sends explicit merge replace c
  await modal.evaluate(node=>node.scrollTop=0);await modal.screenshot({path:'test-results/pack-update-desktop.png'});
  await page.setViewportSize({width:390,height:844});await modal.evaluate(node=>node.scrollTop=0);await expect(modal).toBeInViewport({ratio:1});await modal.screenshot({path:'test-results/pack-update-mobile.png'});
  await modal.getByRole('button',{name:'이 방법으로 업데이트'}).click();await expect.poll(()=>f.updates.length).toBe(1);
- expect(f.updates[0]).toEqual({token:'fixture',mode:'replace',overwriteConfig:true,excludeClientOnly:false});
+ expect(f.updates[0]).toEqual({token:'fixture',mode:'replace',overwriteConfig:true,excludeClientOnly:false,replaceSuperseded:true});
 });
 test('file tab uploads show floating progress and viewer may download current or latest central folder copy',async({page})=>{
  const f=await fixture(page,true);await page.goto('/');await page.getByRole('button',{name:'파일 관리자',exact:true}).click();

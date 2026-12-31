@@ -70,7 +70,9 @@ class PackUpdatesTest {
         updates.apply(id,PackUpdateRequest(ready.token,"replace"));assertContains(waitFor(updates,id,"FAILED").message,"변경되었습니다")
         assertFalse(base.resolve("mods/new.jar").exists());assertEquals("changed after preview",base.resolve("mods/old.jar").readText())
         updates.preview(id,archive().inputStream());val next=waitFor(updates,id,"READY");manager.runtime(id).state="RUNNING"
-        updates.apply(id,PackUpdateRequest(next.token,"replace"));assertContains(waitFor(updates,id,"FAILED").message,"종료한 뒤")
+        val refused=assertFailsWith<PackStepException>{updates.apply(id,PackUpdateRequest(next.token,"replace"))}
+        assertEquals("SERVER_RUNNING",refused.code);assertContains(refused.message!!,"정지한 뒤")
+        val kept=updates.status(id)!!;assertEquals("READY",kept.phase,"the preview stays usable after the server is stopped");assertEquals("SERVER_RUNNING",kept.error!!.code)
         assertFalse(base.resolve("mods/new.jar").exists())
     }
     @Test fun `repeated update previews do not consume new-instance import slots`()=fixture {manager,updates,id,_->
@@ -79,7 +81,10 @@ class PackUpdatesTest {
         repeat(9){updates.preview(id,archive().inputStream());waitFor(updates,id,"READY")}
         assertEquals(before,imports.listDirectoryEntries().map {it.name}.toSet())
         assertFails {updates.preview(id,"bad archive".byteInputStream())}
-        assertNull(updates.status(id),"a failed replacement must not expose the previous ready pack")
+        val failed=updates.status(id)!!
+        assertEquals("FAILED",failed.phase,"a failed replacement must not expose the previous ready pack");assertNull(failed.plan)
+        assertEquals("PACK_INVALID",failed.error!!.code);assertEquals("NOT_STARTED",failed.error.rollback)
+        assertFails {updates.apply(id,PackUpdateRequest(failed.token,"merge"))}
     }
     @Test fun `transaction failure restores original files and rejects world paths`() {
         val base=temp.resolve("transaction").createDirectories();val stage=temp.resolve("stage").createDirectories()
