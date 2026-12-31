@@ -354,10 +354,10 @@ object HostLifecycle {
      * Run before the control layer reports itself healthy. If it cannot talk to a host that owns a live game, it must not
      * come up (the supervisor then rolls back to the previous version) instead of leaving the game uncontrolled.
      */
-    fun preflight(home:Path,protocol:Int=GameHostProtocol.VERSION,minHost:Int=1):Preflight {
+    fun preflight(home:Path,protocol:Int=GameHostProtocol.VERSION,minHost:Int=1,retryMillis:Long=20_000):Preflight {
         if(GameHostClient.readEndpoint(home)==null)return Preflight(true)
         return try {
-            GameHostClient.connect(home,"preflight",protocol,minHost,retryMillis=20000).close();Preflight(true)
+            GameHostClient.connect(home,"preflight",protocol,minHost,retryMillis).close();Preflight(true)
         } catch(e:GameHostRejected) {
             when(e.reason) {
                 "PROTOCOL_INCOMPATIBLE" -> Preflight(false,"HOST_PROTOCOL_INCOMPATIBLE","기존 상주 서비스의 게임·중계 유휴 상태를 인증해 확인할 수 없어 새 제어 계층 시작을 보류합니다")

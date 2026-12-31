@@ -26,6 +26,8 @@ class HostEndpointReuseTest {
     }
     private fun started(h:ProcessHandle)=h.info().startInstant().orElseThrow().toEpochMilli()
     private fun closedPort()=freePort()
+    /** The runner gives a silent host 20 seconds to answer. What it concludes afterwards does not depend on how long it waited. */
+    private fun preflight(home:Path)=HostLifecycle.preflight(home,retryMillis=300)
     private fun home(pid:Long,startMillis:Long):Path {
         val home=Files.createTempDirectory("endpoint-reuse");home.resolve("host").createDirectories()
         home.resolve("host/endpoint.json").writeText(mapper.writeValueAsString(HostEndpoint(closedPort(),"c2VjcmV0",pid,"0.7.0-beta.49",1,1,startMillis)))
@@ -35,29 +37,29 @@ class HostEndpointReuseTest {
 
     @Test fun `a reused pid with a different start time and no live game is a stale endpoint`() {
         val other=unrelated()
-        val result=HostLifecycle.preflight(home(other.pid(),started(other)-60_000))
+        val result=preflight(home(other.pid(),started(other)-60_000))
         assertEquals(true to "STALE_ENDPOINT",result.ok to result.reason)
         assertTrue(other.isAlive,"the unrelated process is never touched")
     }
     @Test fun `a dead pid on a closed port stays a stale endpoint`() {
         val other=unrelated();val pid=other.pid();val start=started(other);fixtures.removeLast().apply {destroy();waitFor()}
-        assertEquals(true to "STALE_ENDPOINT",HostLifecycle.preflight(home(pid,start)).let {it.ok to it.reason})
+        assertEquals(true to "STALE_ENDPOINT",preflight(home(pid,start)).let {it.ok to it.reason})
     }
     @Test fun `the same pid and start time on a closed port is protected as an unreachable live host`() {
         val other=unrelated()
-        val result=HostLifecycle.preflight(home(other.pid(),started(other)))
+        val result=preflight(home(other.pid(),started(other)))
         assertEquals(false to "HOST_UNREACHABLE_WITH_LIVE_GAME",result.ok to result.reason);assertTrue(other.isAlive)
     }
     @Test fun `an endpoint without a recorded start time is protected`() {
         val other=unrelated()
-        assertEquals(false to "HOST_UNREACHABLE_WITH_LIVE_GAME",HostLifecycle.preflight(home(other.pid(),0)).let {it.ok to it.reason})
+        assertEquals(false to "HOST_UNREACHABLE_WITH_LIVE_GAME",preflight(home(other.pid(),0)).let {it.ok to it.reason})
     }
     @Test fun `a reused host pid is still protected while the host records a live game or unreadable state`() {
         val other=unrelated();val game=unrelated()
         val withGame=home(other.pid(),started(other)-60_000);liveGame(withGame,game)
-        assertEquals(false to "HOST_UNREACHABLE_WITH_LIVE_GAME",HostLifecycle.preflight(withGame).let {it.ok to it.reason})
+        assertEquals(false to "HOST_UNREACHABLE_WITH_LIVE_GAME",preflight(withGame).let {it.ok to it.reason})
         val unreadable=home(other.pid(),started(other)-60_000);unreadable.resolve("host/state.json").writeText("{not json")
-        assertEquals(false to "HOST_UNREACHABLE_WITH_LIVE_GAME",HostLifecycle.preflight(unreadable).let {it.ok to it.reason})
+        assertEquals(false to "HOST_UNREACHABLE_WITH_LIVE_GAME",preflight(unreadable).let {it.ok to it.reason})
         assertTrue(other.isAlive && game.isAlive)
     }
     @Test fun `a reachable real host passes without a stale verdict`() {
