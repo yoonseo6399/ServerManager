@@ -1,0 +1,51 @@
+name: Sign verified beta.67 manifest
+on:
+  push:
+    branches: ['ci/beta67-manifest-signed']
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify the exact approved release manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/ci/beta67-manifest-signed
+          python3 - <<'PY'
+          from pathlib import Path
+          expected = b'protocol=1\nversion=0.7.0-beta.67\nfile=server-manager-0.7.0-beta.67.jar\nsize=105082388\nsha256=463628d299b3a27aa4e74f2ab460f94d73f454ea85696616fbb0e6fdb208905c\n'
+          assert Path('signing/update.properties').read_bytes() == expected
+          PY
+          echo '79e39d63356c7cd332d43bfbf689fc24aca83a80ec69aa0416d8010aab999e46  src/main/resources/update-public-key.der' | sha256sum -c -
+      - name: Sign the exact manifest with the existing release signer
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$UPDATE_SIGNING_KEY"
+          key="$(mktemp "$RUNNER_TEMP/manager-update.XXXXXX.der")"
+          trap 'rm -f "$key"' EXIT
+          python3 -c 'import os,base64,pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["UPDATE_SIGNING_KEY"],validate=True))' "$key"
+          unset UPDATE_SIGNING_KEY
+          "$JAVA_HOME/bin/java" packaging/bootstrap/SignRelease.java "$key" signing/update.properties signing/update.sig
+          openssl pkeyutl -verify -pubin -inkey src/main/resources/update-public-key.der -keyform DER -rawin -in signing/update.properties -sigfile signing/update.sig
+          (cd signing && sha256sum update.properties update.sig > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beta67-manifest-signed
+          path: |
+            signing/update.properties
+            signing/update.sig
+            signing/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
