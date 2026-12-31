@@ -46,6 +46,8 @@ object GameHostProtocol {
     /** Oldest controller protocol this host still serves. Raising it forces the "wait for idle" path for host updates. */
     const val MIN_COMPATIBLE=1
     const val MAX_LINE=256*1024
+    /** Command and capability name. Only hosts that can send a real normal termination signal announce it. */
+    const val TERMINATE="terminate"
     fun hmac(secret:ByteArray,vararg parts:ByteArray):ByteArray=Mac.getInstance("HmacSHA256").run {init(SecretKeySpec(secret,"HmacSHA256"));parts.forEach(::update);doFinal()}
 }
 
@@ -57,7 +59,7 @@ private data class PersistedHost(val instances:List<PersistedInstance> =emptyLis
 
 class GameHostService(private val home:Path,private val version:String,private val ringSize:Int=5000,private val pingMillis:Long=5000,private val leaseMillis:Long=15000,
         private val protocol:Int=GameHostProtocol.VERSION,private val minCompatible:Int=GameHostProtocol.MIN_COMPATIBLE,
-        private val replacementLeaseMillis:Long=120_000):AutoCloseable {
+        private val replacementLeaseMillis:Long=120_000,private val normalTermination:Boolean=ProcessHandle.current().supportsNormalTermination()):AutoCloseable {
     private val mapper=jacksonObjectMapper()
     private val dir=home.resolve("host")
     private val endpointFile=dir.resolve("endpoint.json")
@@ -75,7 +77,7 @@ class GameHostService(private val home:Path,private val version:String,private v
         @Volatile var exitCode:Int?=null;@Volatile var exitAcked=false;@Volatile var ready=false
         val seenCommands=object:LinkedHashMap<String,Boolean>(){override fun removeEldestEntry(e:MutableMap.MutableEntry<String,Boolean>)=size>1000}
         val managed get()=process!=null
-        @Volatile var stopping=false;@Volatile var port:Int?=null
+        @Volatile var stopping=false;@Volatile var stopRequested=false;@Volatile var port:Int?=null
         fun alive()=if(process!=null)process.isAlive else ProcessHandle.of(pid).map {it.isAlive && it.info().startInstant().map {s->s.toEpochMilli()}.orElse(-1)==startMillis}.orElse(false)
     }
     private val games=ConcurrentHashMap<String,Game>()
@@ -211,7 +213,7 @@ class GameHostService(private val home:Path,private val version:String,private v
                 // From here on only the controller's own queue writes. The greeting is its first entry: a game may print at any moment.
                 // One that ends meanwhile is in the greeting or reported after it: pump() takes this lock, in persist(), before it reports an end.
                 me=Controller(socket,controllerId).also {next->
-                    next.send(mapOf("t" to "welcome","protocol" to protocol,"version" to version,"pid" to ProcessHandle.current().pid(),"java" to System.getProperty("java.runtime.version"),"caps" to listOf("replace-drain","udp-port-reservations","exact-exit-ack"),"instances" to statuses()))
+                    next.send(mapOf("t" to "welcome","protocol" to protocol,"version" to version,"pid" to ProcessHandle.current().pid(),"java" to System.getProperty("java.runtime.version"),"caps" to capabilities(),"instances" to statuses()))
                     controller=next;io.execute {next.writeLoop()}
                 }
             }
@@ -227,6 +229,7 @@ class GameHostService(private val home:Path,private val version:String,private v
             runCatching {socket.close()}
         }
     }
+    private fun capabilities()=listOf("replace-drain","udp-port-reservations","exact-exit-ack")+(if(normalTermination)listOf(GameHostProtocol.TERMINATE) else emptyList())
     fun statuses():List<HostInstanceStatus> =games.values.sortedBy {it.id}.map {
         HostInstanceStatus(it.id,it.pid,it.startMillis,it.alive(),it.exitCode,it.exitAcked,it.seq.get(),it.managed,if(!it.managed && it.alive())"ORPHAN_ALIVE_NOT_CONTROLLABLE" else null,it.ready)
     }
@@ -281,6 +284,7 @@ class GameHostService(private val home:Path,private val version:String,private v
                 val cmd=m.path("cmdId").asText("");val line=m.path("line").asText()
                 if(line.isBlank() || line.length>4096 || line.contains('\n') || line.contains('\r'))return fail("BAD_COMMAND")
                 if(game.process==null || !game.process.isAlive)return fail(if(game.alive())"NOT_CONTROLLABLE" else "NOT_RUNNING")
+                if(line.trim()=="stop")game.stopRequested=true
                 if(cmd.isNotEmpty()) synchronized(game.seenCommands){if(game.seenCommands.put(cmd,true)!=null)return ok(mapOf("duplicate" to true))}
                 runCatching {synchronized(game.process){game.process.outputStream.write((line+"\n").toByteArray());game.process.outputStream.flush()}}.onFailure {return fail("WRITE_FAILED")}
                 ok()
@@ -291,10 +295,20 @@ class GameHostService(private val home:Path,private val version:String,private v
                 if(expect<=0 || expect!=game.pid)return fail("WRONG_PROCESS")
                 val p=game.process ?: return fail("NOT_CONTROLLABLE")
                 if(!p.isAlive)return fail("NOT_RUNNING")
-                game.stopping=true
+                game.stopping=true;game.stopRequested=true
                 if(m.path("t").asText()=="stop")runCatching {synchronized(p){p.outputStream.write("stop\n".toByteArray());p.outputStream.flush()}}
                 else {p.descendants().use {s->s.forEach {runCatching {it.destroyForcibly()}}};p.destroyForcibly()}
                 ok()
+            }
+            // Ends only the child this host started, and only after a stop was delivered to it. Its Process handle cannot point to a reused PID.
+            GameHostProtocol.TERMINATE -> {
+                val game=games[m.path("id").asText()] ?: return fail("NO_SUCH_INSTANCE")
+                if(m.path("expectPid").asLong(0)!=game.pid || m.path("expectStart").asLong(-1)!=game.startMillis)return fail("WRONG_PROCESS")
+                val p=game.process ?: return fail("NOT_CONTROLLABLE")
+                if(!normalTermination || !p.supportsNormalTermination())return fail("UNSUPPORTED")
+                if(!p.isAlive)return fail("NOT_RUNNING")
+                if(!game.stopRequested)return fail("STOP_NOT_REQUESTED")
+                game.stopping=true;p.destroy();ok()
             }
             "ack-exit" -> {
                 val game=games[m.path("id").asText()] ?: return ok()
@@ -419,6 +433,8 @@ class HostedProcess(connection:GameHostClient,val id:String,private val pid:Long
     override fun exitValue():Int=code ?: throw IllegalThreadStateException("process hasn't exited")
     override fun isAlive():Boolean=exit.count>0
     override fun destroy(){client.stop(id,pid)}
+    /** Unlike [destroy], which types `stop` again, this asks the host to send the operating system's normal termination signal. */
+    fun terminate():StopSignal=client.terminate(id,pid,startMillis)
     /** A restarted host refuses to control games it did not start, and a lost one cannot answer; a forced stop must still work then. */
     override fun destroyForcibly():Process {
         if(client.kill(id,pid).isSuccess || !isAlive)return this
@@ -625,6 +641,13 @@ class GameHostClient private constructor(private val socket:Socket,private val r
     fun stdinWithId(id:String,pid:Long,cmdId:String,line:String)=request(mapOf("t" to "stdin","id" to id,"expectPid" to pid,"cmdId" to cmdId,"line" to line))
     fun stop(id:String,pid:Long)=runCatching {request(mapOf("t" to "stop","id" to id,"expectPid" to pid))}
     fun kill(id:String,pid:Long)=runCatching {request(mapOf("t" to "kill","id" to id,"expectPid" to pid))}
+    /** Hosts that were started by an older version keep running with their game and do not know this request. */
+    fun terminate(id:String,pid:Long,startMillis:Long):StopSignal {
+        if(GameHostProtocol.TERMINATE !in hostCaps)return StopSignal.UNSUPPORTED
+        return try {request(mapOf("t" to GameHostProtocol.TERMINATE,"id" to id,"expectPid" to pid,"expectStart" to startMillis),3000);StopSignal.SENT}
+        catch(e:GameHostRejected){if(e.reason=="UNSUPPORTED")StopSignal.UNSUPPORTED else StopSignal.REFUSED}
+        catch(_:Exception){StopSignal.UNCONFIRMED}
+    }
     fun ackExit(id:String,pid:Long)=request(mapOf("t" to "ack-exit","id" to id,"pid" to pid))
     fun ackExactExit(id:String,pid:Long,startMillis:Long,exitCode:Int):Boolean {check("exact-exit-ack" in hostCaps) {"상주 서비스 정확한 종료 승인 기능이 필요합니다"};request(mapOf("t" to "ack-exit","id" to id,"pid" to pid,"startMillis" to startMillis,"exitCode" to exitCode));return true}
     /** Direct-relay control traffic (manager messages for the relay role that lives in the host). */

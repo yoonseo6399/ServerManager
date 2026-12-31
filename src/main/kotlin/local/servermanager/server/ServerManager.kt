@@ -94,6 +94,8 @@ class RuntimeState {
     var fileTransfer:FolderImportProgress?=null
     val discordError=DiscordErrorBuffer()
     @Volatile internal var stopMonitor:StopMonitor?=null
+    /** The process that was asked to end normally after its completed save. Its exit code 143 is then not a failure. */
+    internal var terminated:Process?=null
     @Volatile var remoteStopProgress:StopWatchStatus?=null
     var startActor:StartActor?=null
     var restartActor:StartActor?=null
@@ -762,8 +764,9 @@ class ServerManager {
         if(p is HostedProcess)runCatching {localLauncher?.released(id,p.pid())}
         val (exit,summary)=synchronized(r) {
             val requested=r.state=="STOPPING"
-            r.stopMonitor?.close();r.stopMonitor=null;r.process=null;r.finishing=null;r.state=if(code==0)"STOPPED" else "FAILED"
             val crash=runCatching {CrashReports.changed(serverDir(id),r.crashesBefore)}.getOrNull()
+            val ended=code==0 || code==ServerExit.TERMINATED && r.terminated===p && requested && r.stopReason !in setOf("FORCED","STOP_TIMEOUT") && crash==null
+            r.stopMonitor?.close();r.stopMonitor=null;r.terminated=null;r.process=null;r.finishing=null;r.state=if(ended)"STOPPED" else "FAILED"
             ServerExit(code,requested,if(requested)r.stopReason ?: "MANUAL" else "UNEXPECTED",crash).also {r.lastExit=it;r.event("system",it.summary())} to r.discordError.recent()
         }
         signal(id,"stop",exit.summary(),exit,if(!exit.requested)summary else null)
@@ -813,7 +816,7 @@ class ServerManager {
                     runCatching {
                         val line=raw.replace(ansi,"")
                         playerActivity(r,line)
-                        if(r.process===p)r.stopMonitor?.log(line)
+                        if(r.process===p)r.stopMonitor?.takeIf {it.tracks(p)}?.log(line)
                         val kind=when { line.contains("ERROR") || line.contains("Exception") -> "error"; line.contains("WARN") -> "warn"; else -> "output" }
                         synchronized(r) { if(r.state=="STARTING" && line.contains("Done (") && line.contains("For help")) {r.state="RUNNING";started(id,r)}; r.event(kind,line) }
                         if(r.discordError.offer(line,kind=="error")) signal(id,"error","서버 로그에서 오류가 감지되었습니다.",error=r.discordError.snapshot())
@@ -842,8 +845,17 @@ class ServerManager {
         }
     }
     private fun armStopMonitor(id:String,r:RuntimeState,p:Process) {
-        if(r.stopMonitor!=null)return
-        r.stopMonitor=StopMonitor(p,serverDir(id),{r.process===p&&r.state=="STOPPING"}) {
+        if(r.stopMonitor?.tracks(p)==true)return
+        r.stopMonitor?.close()
+        r.stopMonitor=StopMonitor(p,serverDir(id),{r.process===p&&r.state=="STOPPING"},terminate={
+            synchronized(r) {
+                if(r.process!==p||!p.isAlive||r.state!="STOPPING"||r.stopReason=="FORCED")StopSignal.REFUSED
+                else NormalTermination.request(p).also {
+                    if(it==StopSignal.SENT||it==StopSignal.UNCONFIRMED)r.terminated=p
+                    r.event("system",StopMonitor.message(it,p.pid()))
+                }
+            }
+        }) {
             synchronized(r) {
                 if(r.process===p&&p.isAlive&&r.state=="STOPPING") {
                     r.stopReason="STOP_TIMEOUT";r.event("system","3분 동안 종료 저장 진전이 없어 Minecraft를 자동 강제 종료합니다. 저장되지 않은 변경은 손실될 수 있습니다.")

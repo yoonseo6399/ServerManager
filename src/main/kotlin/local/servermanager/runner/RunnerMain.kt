@@ -258,6 +258,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     private val stopTimeouts=ConcurrentHashMap.newKeySet<String>()
     private val idleStops=ConcurrentHashMap.newKeySet<String>()
     private val stopping=ConcurrentHashMap.newKeySet<String>()
+    private val forcedStops=ConcurrentHashMap.newKeySet<String>()
     private val ready=ConcurrentHashMap.newKeySet<String>()
     private val activity=ConcurrentHashMap<String,AtomicLong>()
     private val query=MinecraftQuery()
@@ -1220,7 +1221,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 if(!dirty(id).exists())markDirty(id,process)
                 atomicText(instanceRoot(id).resolve("exit.json"),mapper.writeValueAsString(report))
                 ready.remove(id)
-                stopMonitors.remove(id)?.close();stopTimeouts.remove(id);idleStops.remove(id)
+                stopMonitors.remove(id)?.close();stopTimeouts.remove(id);idleStops.remove(id);forcedStops.remove(id)
                 stopping.remove(id)
                 processes.remove(id,process)
                 if(process is HostedProcess){
@@ -1540,7 +1541,14 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         if(!runCatching {process.outputStream.write("stop\n".toByteArray());process.outputStream.flush()}.isSuccess)return false
         stopping.add(id)
         stopMonitors.computeIfAbsent(id) {
-            StopMonitor(process,serverDir(id),{processes[id]===process&&id in stopping}) {
+            StopMonitor(process,serverDir(id),{processes[id]===process&&id in stopping},terminate={
+                synchronized(lifecycle) {
+                    if(processes[id]!==process||!process.isAlive||id !in stopping||id in forcedStops)StopSignal.REFUSED
+                    else NormalTermination.request(process).also {
+                        send(RunnerMessage("log",id,"output",version(),"[Server Manager] "+StopMonitor.message(it,process.pid())))
+                    }
+                }
+            }) {
                 synchronized(lifecycle) {
                     if(processes[id]===process&&process.isAlive&&id in stopping) {
                         stopTimeouts.add(id)
@@ -1557,7 +1565,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         // Only terminate this agent's tracked process, never a PID supplied to the OS.
         val process=processes[id] ?: return false
         if(expectedPid<=0 || !process.isAlive || process.pid()!=expectedPid)return false
-        stopping.add(id);idleStops.remove(id)
+        stopping.add(id);forcedStops.add(id);idleStops.remove(id)
         send(RunnerMessage("state",id,"STOPPING",version(),"사용자 요청으로 강제 종료 중 · 저장되지 않은 변경은 손실될 수 있습니다",pid=expectedPid))
         process.descendants().use {children->children.forEach {child->runCatching {child.destroyForcibly()}}}
         process.destroyForcibly()

@@ -18,7 +18,11 @@ data class ServerExit(val code:Int?,val requested:Boolean,val reason:String,val 
         "STOP_TIMEOUT"->"종료 신호 후 3분 동안 저장 진전이 없어 자동 강제 종료했습니다. 저장되지 않은 변경은 손실될 수 있습니다."
         "FORCED"->"사용자 요청으로 서버를 강제 종료했습니다. 저장되지 않은 변경은 손실될 수 있습니다."
         else->if(crashReport?.let(CrashReports::nativeName)==true)"JVM 네이티브 크래시로 종료했습니다. JVM 오류 로그를 확인하세요." else if(crashReport!=null)"크래시 리포트를 생성하고 예기치 않게 종료했습니다." else "예기치 않게 서버가 종료되었습니다."
-    }+(code?.let {" (종료 코드 $it)"} ?: " (종료 코드 확인 불가)")
+    }+(code?.let {" (종료 코드 $it${if(requested&&it==TERMINATED)" · 종료 신호로 끝남" else ""})"} ?: " (종료 코드 확인 불가)")
+    companion object {
+        /** 128 + SIGTERM: a JVM on macOS or Linux that ended because of the normal termination signal. */
+        const val TERMINATED=143
+    }
 }
 
 object CrashReports {
