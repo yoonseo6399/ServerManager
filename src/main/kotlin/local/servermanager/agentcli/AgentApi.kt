@@ -22,7 +22,6 @@ import org.springframework.security.web.context.RequestAttributeSecurityContextR
 import org.springframework.security.web.csrf.CsrfFilter
 import org.springframework.web.bind.annotation.*
 import org.springframework.web.filter.OncePerRequestFilter
-import java.nio.file.Files
 import java.time.Instant
 
 /** Kill switch plus store, shared by the filter, the agent API and the owner's issuing endpoints. Off unless explicitly enabled. */
@@ -184,20 +183,7 @@ class AgentApi(private val manager:ServerManager,private val accounts:AuthStore,
     @GetMapping("/instances/{id}/logs") fun logs(@PathVariable id:String,@RequestParam(defaultValue="100") limit:Int,@RequestParam(required=false) after:Long?,req:HttpServletRequest):Map<String,Any?> {
         val p=principal(req);scope(p,AgentScopes.LOGS_READ);requireInstance(p,id)
         require(limit in 1..500) {"limit은 1~500입니다"};require(after==null || after>=0) {"after는 0 이상입니다"}
-        val instance=manager.instance(id)
-        val console=manager.profileDir(id).resolve("console.log")
-        if(instance.runnerId==null && Files.isRegularFile(console,java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            val files=LogFiles(manager.profileDir(id))
-            val total=files.window("console.log",1,1).total
-            val from=if(after!=null)after+1 else maxOf(1L,total-limit+1)
-            val window=if(total==0L || from>total)LogFiles.Window(emptyList(),total,0,0,null) else files.window("console.log",from,limit)
-            return linkedMapOf("source" to "console.log","cursor" to "line","lines" to window.lines.map {mapOf("no" to it.no,"kind" to it.kind,"text" to AgentLogRedactor.line(it.text))},
-                "next" to window.last.takeIf {it>0},"total" to total,"redacted" to true)
-        }
-        @Suppress("UNCHECKED_CAST")
-        val events=(manager.eventPage(id,null,after,limit)["events"] as List<Event>).filter {it.kind!="input"}
-        return linkedMapOf("source" to "events","cursor" to "seq","lines" to events.map {mapOf("no" to it.seq,"time" to it.time,"kind" to it.kind,"text" to AgentLogRedactor.line(it.text))},
-            "next" to events.lastOrNull()?.seq,"redacted" to true)
+        return AgentLogs.page(manager,id,limit,after)
     }
 
     /**

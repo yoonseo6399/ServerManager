@@ -180,6 +180,8 @@ class MrpackImporter(private val manager: ServerManager,private val catalog: Mod
     private val jobs=Executors.newSingleThreadExecutor()
     private val imports=manager.root.resolve("imports").also { it.createDirectories() }
     private val active=mutableSetOf<String>()
+    private val stopRequested=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val done=java.util.concurrent.ConcurrentHashMap<String,Int>()
     init {cleanupExpired()}
     @Scheduled(fixedDelay=3600000) @Synchronized fun cleanupExpired() {PackArchiveRetention.sweep(imports,active)}
     @Synchronized fun preview(input: InputStream): PackPreview {
@@ -191,6 +193,14 @@ class MrpackImporter(private val manager: ServerManager,private val catalog: Mod
             dir.resolve("preview.json").writeText(mapper.writeValueAsString(result));return result
         } catch(e:Exception) { dir.toFile().deleteRecursively();throw e }
     }
+    /** Drops the stored copy of a pack. False while its import still runs. */
+    @Synchronized fun discard(token:String):Boolean {
+        require(token.matches(Regex("[a-f0-9-]{36}"))) { "잘못된 가져오기 토큰" }
+        return token !in active && imports.resolve(token).toFile().deleteRecursively()
+    }
+    /** Ends a running import before its files reach the server. No effect once the installer runs. */
+    fun stopImport(token:String) {if(synchronized(this){token in active})stopRequested.add(token)}
+    fun downloaded(token:String):Int?=done[token]
     @Synchronized fun import(req: PackImportRequest): Map<String,Any?> {
         require(req.token.matches(Regex("[a-f0-9-]{36}"))) { "잘못된 가져오기 토큰" }
         val dir=imports.resolve(req.token);val zip=dir.resolve("pack.mrpack")
@@ -207,6 +217,7 @@ class MrpackImporter(private val manager: ServerManager,private val catalog: Mod
             try {
                 stage.createDirectories()
                 plan.files.forEachIndexed { index,file ->
+                    checkStop(req.token);done[req.token]=index
                     r.event("system","팩 파일 ${index+1}/${plan.files.size}: ${file.path}")
                     download(file,stage.resolve(file.path))
                 }
@@ -214,6 +225,7 @@ class MrpackImporter(private val manager: ServerManager,private val catalog: Mod
                 // Looked-up dependencies are saved with the new server for the mod management page.
                 if(req.excludeClientOnly) ClientModFilter.exclude(stage,plan,replaced,{ catalog.lookup(manager.root.resolve(id).resolve("mod-sources.json"),it,true) }) { r.event("system",it) }
                 else r.event("warn","클라이언트 전용 모드 제외가 꺼져 있습니다. 서버에서 실행되지 않는 모드가 포함될 수 있습니다.")
+                checkStop(req.token)
                 // Commit only after all files pass checks. The target is a new, never-started instance.
                 Files.walk(stage).use { paths -> paths.filter { it.isRegularFile() }.forEach { src ->
                     val dest=manager.serverDir(id).resolve(stage.relativize(src));dest.parent.createDirectories();Files.move(src,dest,StandardCopyOption.REPLACE_EXISTING)
@@ -229,10 +241,11 @@ class MrpackImporter(private val manager: ServerManager,private val catalog: Mod
             } catch(e:Exception) {
                 synchronized(r) { r.state="IMPORT_FAILED";r.event("error","mrpack 가져오기 실패: ${e.message}. 원본 팩을 다시 가져오세요.") }
                 stage.toFile().deleteRecursively()
-            } finally {synchronized(this) {active.remove(req.token)}}
+            } finally {synchronized(this) {active.remove(req.token)};stopRequested.remove(req.token);done.remove(req.token)}
         }
         return manager.view(id)
     }
+    private fun checkStop(token:String) {check(token !in stopRequested) { "가져오기를 취소했습니다" }}
     internal fun downloadVerified(file:PackFile,dest:Path)=download(file,dest)
     private fun download(file: PackFile,dest: Path) {
         var error: Exception?=null

@@ -458,6 +458,8 @@ class ServerManager {
     fun versions(): List<String> = catalog.get().versions
     fun versionCatalog(refresh: Boolean,loader:String="NeoForge",minecraft:String="1.21.1") = if(loader=="NeoForge" && minecraft=="1.21.1")catalog.get(refresh) else software.versions(loader,minecraft,refresh)
     fun minecraftVersions(loader:String,refresh:Boolean=false)=software.games(loader,refresh)
+    /** Java major the official metadata asks for. Needs the network. */
+    fun requiredJava(minecraft:String):Int=software.requiredJava(minecraft)
     private fun fetch(url: String): String {
         val res=http.send(HttpRequest.newBuilder(URI(url)).timeout(java.time.Duration.ofMinutes(2)).GET().build(), HttpResponse.BodyHandlers.ofString())
         check(res.statusCode()==200) { "다운로드 실패: HTTP ${res.statusCode()}" }; return res.body()

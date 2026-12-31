@@ -26,3 +26,23 @@ object AgentLogRedactor {
         return if(text.length>MAX_LINE)text.take(MAX_LINE)+"…[truncated]" else text
     }
 }
+
+/** The one way server logs leave for an agent or the local CLI: numbered, limited and scrubbed, never console input. */
+internal object AgentLogs {
+    fun page(manager:ServerManager,id:String,limit:Int,after:Long?):Map<String,Any?> {
+        val instance=manager.instance(id)
+        val console=manager.profileDir(id).resolve("console.log")
+        if(instance.runnerId==null && java.nio.file.Files.isRegularFile(console,java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            val files=LogFiles(manager.profileDir(id))
+            val total=files.window("console.log",1,1).total
+            val from=if(after!=null)after+1 else maxOf(1L,total-limit+1)
+            val window=if(total==0L || from>total)LogFiles.Window(emptyList(),total,0,0,null) else files.window("console.log",from,limit)
+            return linkedMapOf("source" to "console.log","cursor" to "line","lines" to window.lines.map {mapOf("no" to it.no,"kind" to it.kind,"text" to AgentLogRedactor.line(it.text))},
+                "next" to window.last.takeIf {it>0},"total" to total,"redacted" to true)
+        }
+        @Suppress("UNCHECKED_CAST")
+        val events=(manager.eventPage(id,null,after,limit)["events"] as List<Event>).filter {it.kind!="input"}
+        return linkedMapOf("source" to "events","cursor" to "seq","lines" to events.map {mapOf("no" to it.seq,"time" to it.time,"kind" to it.kind,"text" to AgentLogRedactor.line(it.text))},
+            "next" to events.lastOrNull()?.seq,"redacted" to true)
+    }
+}

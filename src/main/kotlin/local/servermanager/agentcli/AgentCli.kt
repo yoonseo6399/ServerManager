@@ -18,14 +18,14 @@ import java.time.Duration
  * The token is read from a 0600 file (or stdin), never from argv, and is never printed.
  */
 object AgentCli {
-    const val OK=0;const val FAILURE=1;const val USAGE=2;const val AUTH=3;const val FORBIDDEN=4;const val NOT_FOUND=5;const val INVALID=6;const val UNAVAILABLE=7;const val RATE_LIMITED=8
+    const val OK=0;const val FAILURE=1;const val USAGE=2;const val AUTH=3;const val FORBIDDEN=4;const val NOT_FOUND=5;const val INVALID=6;const val UNAVAILABLE=7;const val RATE_LIMITED=8;const val STILL_RUNNING=9
     private val mapper=jacksonObjectMapper()
     class CliError(val exit:Int,val code:String,override val message:String,val status:Int?=null):Exception(message)
 
     val usage="""
         sm-agent — ServerManager agent CLI (scoped, JSON output)
 
-        Host owner: sm-agent local owners (see docs/LOCAL_ADMIN.md, Unix socket only)
+        Host owner: sm-agent local help (create, import, jobs, emergency cut-off; Unix socket only, see docs/LOCAL_ADMIN.md)
         Usage: sm-agent [--url URL] [--token-file PATH | --token-stdin] <command>
 
           whoami                          Show this credential's scopes, allow-lists and expiry

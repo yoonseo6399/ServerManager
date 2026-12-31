@@ -31,6 +31,7 @@ class ServerArchiveImporter(private val manager:ServerManager) {
     private val mapper=jacksonObjectMapper()
     private val uploads=manager.root.resolve("archive-uploads").also {it.createDirectories()}
     private val active=mutableSetOf<String>()
+    private val stopRequested=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val jobs=Executors.newSingleThreadExecutor()
     private val ttl=86400L
     private val reserve=128L*1024*1024
@@ -93,6 +94,8 @@ class ServerArchiveImporter(private val manager:ServerManager) {
         state(token,owner);check(token !in active) {"이미 서버로 가져오는 중입니다. 인스턴스의 완료·실패 상태를 확인하세요"}
         remove(directory(token))
     }
+    /** Ends a running extraction as a failed import. The new server never gets the partly extracted files. */
+    fun stopImport(token:String) {if(synchronized(this){token in active})stopRequested.add(token)}
     @Synchronized fun import(owner:String,req:ServerArchiveImportRequest):Map<String,Any?> {
         val state=state(req.token,owner);require(state.state=="READY") {"미리보기를 완료한 사용하지 않은 ZIP을 선택하세요"}
         Launchers.validate(req.loader,req.minecraft,req.loaderVersion)
@@ -111,6 +114,7 @@ class ServerArchiveImporter(private val manager:ServerManager) {
             try {
                 var reported=0L
                 ServerArchiveFormat.extract(dir.resolve("archive.zip"),plan.root,stage) {files,bytes->
+                    if(req.token in stopRequested)throw java.io.InterruptedIOException("가져오기를 취소했습니다")
                     val now=System.nanoTime();if(now-reported>250_000_000 || files==plan.files){reported=now;r.archiveImport=ServerArchiveProgress("EXTRACTING",files,bytes,plan.files,plan.bytes,"압축 해제·CRC 검증 중")}
                 }
                 val properties=stage.resolve("server.properties")
@@ -133,7 +137,7 @@ class ServerArchiveImporter(private val manager:ServerManager) {
             } catch(e:Exception) {
                 synchronized(r){r.state="IMPORT_FAILED";r.archiveImport=r.archiveImport?.copy(phase="FAILED",message=(e.message ?: "압축파일 가져오기 실패").take(500));r.event("error","서버 ZIP 가져오기 실패: ${e.message}. 원본 ZIP을 다시 가져오세요")}
                 stage.toFile().deleteRecursively()
-            } finally {synchronized(this){active.remove(req.token)}}
+            } finally {synchronized(this){active.remove(req.token)};stopRequested.remove(req.token)}
         }
         return manager.view(id)
     }

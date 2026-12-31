@@ -12,7 +12,7 @@ internal class LocalOptions(args:List<String>) {
         while(n<args.size) {
             val key=args[n++]
             require(key.startsWith("--") && key !in values)
-            val value=if(key=="--no-expiry") "true" else args[n++]
+            val value=if(key.removePrefix("--") in LocalCommands.flags) "true" else args[n++]
             require(value.isNotBlank() && !value.startsWith("--"))
             values[key]=value
         }
@@ -20,6 +20,8 @@ internal class LocalOptions(args:List<String>) {
     fun optional(key:String)=values.remove("--$key")
     fun need(key:String)=requireNotNull(optional(key))
     fun ids(key:String)=optional(key)?.split(',')?.toSet().orEmpty()
+    fun flag(key:String)=optional(key)!=null
+    fun number(key:String):Int?=optional(key)?.let {it.toIntOrNull() ?: throw LocalAdminError("invalid_request","--$key 은(는) 정수입니다")}
     fun done()=require(values.isEmpty())
 }
 
@@ -27,7 +29,7 @@ internal class LocalOptions(args:List<String>) {
 class LocalAdminCommands(private val accounts:AuthStore,private val store:AgentCredentialStore,
     private val settings:AgentApiSettings,private val audit:AuditLog,private val gateway:CollaborationGateway,
     private val bot:DiscordBot,private val manager:ServerManager,private val runners:RunnerRegistry,
-    private val desktop:DesktopLifecycle,private val updates:AppUpdates) {
+    private val desktop:DesktopLifecycle,private val updates:AppUpdates,private val operations:LocalAdminOperations?=null) {
 
     private fun owner(selection:String):Account {
         val account=accounts.account(selection.substringBefore('@')) ?: denied()
@@ -100,17 +102,23 @@ class LocalAdminCommands(private val accounts:AuthStore,private val store:AgentC
                 if(op=="instance")return@read summary(manager.view(id))
                 mutate(selected,"$op instance=$id") {
                     val actor=StartActor("LOCAL","로컬 관리자")
-                    when(op) {
+                    explained {when(op) {
                         "start"->manager.startAs(id,actor)
                         "stop"->manager.stop(id,false)
                         "restart"->manager.restartAs(id,actor)
                         "edit"->edit(id,options)
-                    }
+                    }}
                     mapOf("accepted" to true,"instance" to summary(manager.view(id)))
                 }
             }
-            else->denied()
+            else->operations?.execute(dir,user,op,options) {action,block->mutate(selected,action,block)} ?: denied()
         }
+    }
+
+    /** The owner is already verified here, so the domain reason may be shown. The code and exit stay what beta.61 returned. */
+    private fun explained(block:()->Unit) = try {block()} catch(e:Exception) {
+        if(e is IllegalArgumentException || e is IllegalStateException)throw LocalAdminError("denied_or_invalid",e.message ?: "요청을 처리할 수 없습니다",AgentCli.FORBIDDEN)
+        throw e
     }
 
     private fun summary(row:Map<String,Any?>):Map<String,Any?> {
