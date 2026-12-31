@@ -21,7 +21,7 @@ class DirectSableTest {
     }
     private fun auth(token:UUID)=byteArrayOf(3,36)+token.toString().toByteArray()
     private class Game:AutoCloseable {
-        val tcp=ServerSocket(0);val udp=DatagramSocket(InetSocketAddress("127.0.0.1",tcp.localPort));val source=AtomicInteger();val packets=AtomicInteger();val clients=CopyOnWriteArrayList<Socket>()
+        val tcp=localServer();val udp=DatagramSocket(InetSocketAddress("127.0.0.1",tcp.localPort));val source=AtomicInteger();val packets=AtomicInteger();val clients=CopyOnWriteArrayList<Socket>()
         init {
             Thread.ofVirtual().start {while(!tcp.isClosed){val s=runCatching {tcp.accept()}.getOrNull() ?: break;clients.add(s);source.set(s.port);Thread.ofVirtual().start {runCatching {val b=ByteArray(65536);while(true){val n=s.getInputStream().read(b);if(n<0)break;s.getOutputStream().write(b,0,n);s.getOutputStream().flush()}}}}}
             Thread.ofVirtual().start {val b=ByteArray(65508);while(!udp.isClosed)try {val packet=DatagramPacket(b,b.size);udp.receive(packet);packets.incrementAndGet();val response=if(packet.data[0].toInt()==3)byteArrayOf(4,12,34) else byteArrayOf(0,56,78);udp.send(DatagramPacket(response,response.size,packet.socketAddress))}catch(_:Exception){break}}

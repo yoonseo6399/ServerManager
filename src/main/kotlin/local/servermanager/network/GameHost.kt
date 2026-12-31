@@ -28,8 +28,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlin.concurrent.withLock
 import kotlin.io.path.*
 
 /**
@@ -545,8 +547,9 @@ class GameHostClient private constructor(private val socket:Socket,private val r
         return synchronized(replay) {if(replay.released)false else {keep(replay);true}}
     }
     private fun deliver(id:String,seq:Long,text:String) {
+        val process=processes[id] ?: return // not taken over yet: the replay that comes with it contains this line
         val fresh=synchronized(lastSeq){val prev=lastSeq[id] ?: 0;if(seq>prev){lastSeq[id]=seq;true}else false}
-        if(fresh){processes[id]?.feed(seq,text);onConsole(id,seq,text)}
+        if(fresh){process.feed(seq,text);onConsole(id,seq,text)}
     }
     private fun ended(id:String,m:JsonNode) {
         val pid=m.path("pid").asLong();val code=m.path("code").asInt()
@@ -631,14 +634,19 @@ class GameHostClient private constructor(private val socket:Socket,private val r
     override fun close(){runCatching {socket.close()}}
 }
 
-/** Unbounded in-memory stream: the host connection's reader must never block on a slow console consumer. */
+/**
+ * Unbounded in-memory stream: the host connection's reader must never block on a slow console consumer.
+ * A lock, not a monitor: on JDK 21 a virtual thread that waits inside a monitor keeps its carrier, and there are only as many
+ * carriers as processors. A few waiting readers would stop every other virtual thread of the process.
+ */
 class QueueInputStream:InputStream() {
     private val queue=LinkedBlockingQueue<ByteArray>()
     private val eof=ByteArray(0)
+    private val reading=ReentrantLock()
     private var current=ByteArray(0);private var pos=0;private var ended=false
     fun put(bytes:ByteArray){if(bytes.isNotEmpty())queue.put(bytes)}
     fun finish(){queue.put(eof)}
-    @Synchronized private fun fill():Boolean {
+    private fun fill():Boolean {
         while(pos>=current.size) {
             if(ended)return false
             val next=queue.take()
@@ -647,13 +655,13 @@ class QueueInputStream:InputStream() {
         }
         return true
     }
-    @Synchronized override fun read():Int=if(fill())current[pos++].toInt() and 0xff else -1
-    @Synchronized override fun read(b:ByteArray,off:Int,len:Int):Int {
+    override fun read():Int=reading.withLock {if(fill())current[pos++].toInt() and 0xff else -1}
+    override fun read(b:ByteArray,off:Int,len:Int):Int=reading.withLock {
         if(len==0)return 0
         if(!fill())return -1
-        val n=minOf(len,current.size-pos);System.arraycopy(current,pos,b,off,n);pos+=n;return n
+        val n=minOf(len,current.size-pos);System.arraycopy(current,pos,b,off,n);pos+=n;n
     }
-    override fun available():Int=synchronized(this){current.size-pos}
+    override fun available():Int=reading.withLock {current.size-pos}
 }
 
 object ConsolePosition {

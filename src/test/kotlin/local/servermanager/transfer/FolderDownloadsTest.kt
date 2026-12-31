@@ -2,7 +2,6 @@ package local.servermanager
 
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -25,7 +24,7 @@ class FolderDownloadsTest {
         return target
     }
     private fun fixture(action:(ServerManager,FolderDownloads,String,Path)->Unit) {
-        val manager=ServerManager();val id=(manager.create(CreateRequest("download-${UUID.randomUUID()}","0.16.14",ServerSocket(0).use {it.localPort},512,loader="Fabric"))["config"] as Instance).id
+        val manager=ServerManager();val id=(manager.create(CreateRequest("download-${UUID.randomUUID()}","0.16.14",freePort(),512,loader="Fabric"))["config"] as Instance).id
         val service=FolderDownloads(manager,RunnerTransfer(manager,org.mockito.Mockito.mock(RunnerRegistry::class.java)))
         try{action(manager,service,id,manager.originalServerDir(id))}finally{service.close();manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()}
     }

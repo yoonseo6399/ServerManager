@@ -8,7 +8,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.io.PrintWriter
 import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.Path
@@ -47,7 +46,6 @@ class DirectRelayProcessTest {
         val p=ProcessBuilder(listOf(java,"@$argFile","local.servermanager.DirectRelayProcessMain")+args).start()
         return Proc(name,p).also {procs.add(it)}
     }
-    private fun freePort()=ServerSocket(0).use {it.localPort}
     private val mapper=jacksonObjectMapper()
     private fun varint(out:ByteArrayOutputStream,value:Int){var v=value;while(true){if(v and 0x7f.inv()==0){out.write(v);return};out.write(v and 0x7f or 0x80);v=v ushr 7}}
     private fun handshake(host:String):ByteArray {

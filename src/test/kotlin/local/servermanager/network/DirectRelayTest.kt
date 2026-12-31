@@ -27,7 +27,7 @@ class DirectRelayTest {
     }
     /** Fake Minecraft: one prefix per connection, then byte-for-byte echo regardless of TCP read boundaries. */
     private class EchoGame:AutoCloseable {
-        val server=ServerSocket(0);val accepted=AtomicInteger();val received=java.util.concurrent.CopyOnWriteArrayList<String>()
+        val server=localServer();val accepted=AtomicInteger();val received=java.util.concurrent.CopyOnWriteArrayList<String>()
         init {Thread.ofVirtual().start {while(!server.isClosed){val s=runCatching {server.accept()}.getOrNull() ?: break;accepted.incrementAndGet()
             Thread.ofVirtual().start {runCatching {val b=ByteArray(4096);val i=s.getInputStream();val o=s.getOutputStream()
                 var first=true;while(true){val n=i.read(b);if(n<0)break;received.add(String(b,0,n));if(first){o.write("echo:".toByteArray());first=false};o.write(b,0,n);o.flush()}}}}}}
@@ -169,7 +169,7 @@ class DirectRelayTest {
     }
 
     @Test fun `coalesced handshake response and first encrypted frame loses no bytes`() {
-        val server=ServerSocket(0).track();val ticket=DirectRelayCrypto.issue(secret,relayId,agentId,1,60000)
+        val server=localServer().track();val ticket=DirectRelayCrypto.issue(secret,relayId,agentId,1,60000)
         val sent=java.util.concurrent.CompletableFuture<Unit>()
         Thread.ofVirtual().start {
             try {server.accept().use {peer ->
@@ -201,7 +201,7 @@ class DirectRelayTest {
         }
     }
     @Test fun `tampered ciphertext frames are rejected by the secure channel`() {
-        val server=ServerSocket(0).track();val a=Socket("127.0.0.1",server.localPort).track();val b=server.accept().track()
+        val server=localServer().track();val a=Socket("127.0.0.1",server.localPort).track();val b=server.accept().track()
         val k1=DirectRelayCrypto.newSecret();val k2=DirectRelayCrypto.newSecret()
         val sender=SecureChannel(a,k1,k2);val receiver=SecureChannel(b,k2,k1);b.soTimeout=2000
         sender.send(SecureChannel.DATA,7,"ok".toByteArray())
@@ -212,10 +212,10 @@ class DirectRelayTest {
 
     @Test fun `a duplicated frame cannot be replayed because nonces are counters`() {
         val k1=DirectRelayCrypto.newSecret();val k2=DirectRelayCrypto.newSecret()
-        val capture=ServerSocket(0).track();val a=Socket("127.0.0.1",capture.localPort).track();val tap=capture.accept().track()
+        val capture=localServer().track();val a=Socket("127.0.0.1",capture.localPort).track();val tap=capture.accept().track()
         SecureChannel(a,k1,k2).send(SecureChannel.DATA,1,"once".toByteArray())
         val wire=tap.getInputStream().readNBytes(4+5+4+16)
-        val sink=ServerSocket(0).track();val feeder=Socket("127.0.0.1",sink.localPort).track();val inbound=sink.accept().track();inbound.soTimeout=1000
+        val sink=localServer().track();val feeder=Socket("127.0.0.1",sink.localPort).track();val inbound=sink.accept().track();inbound.soTimeout=1000
         feeder.getOutputStream().write(wire+wire);feeder.getOutputStream().flush()
         val receiver=SecureChannel(inbound,k2,k1)
         assertEquals("once",String(receiver.receive()!!.payload))
@@ -226,7 +226,7 @@ class DirectRelayTest {
     private fun slowEndpoint(side:String) {
         val observed=java.util.concurrent.CopyOnWriteArrayList<Pair<String,Map<String,Any?>>>()
         val events=RelayEvents {event,fields->observed.add(event to fields)}
-        val server=ServerSocket(0).track();val sockets=java.util.concurrent.CopyOnWriteArrayList<Socket>()
+        val server=localServer().track();val sockets=java.util.concurrent.CopyOnWriteArrayList<Socket>()
         val ordinal=AtomicInteger();val secondId="second"
         Thread.ofVirtual().start {while(!server.isClosed) {
             val s=runCatching {server.accept()}.getOrNull() ?: break;sockets.add(s);val first=ordinal.incrementAndGet()==1
@@ -254,7 +254,7 @@ class DirectRelayTest {
     }
 
     @Test fun `backend EOF preserves every queued response byte before player EOF and releases busy streams`() {
-        val server=ServerSocket(0).track();val bytes=ByteArray(512*1024){(it*31).toByte()}
+        val server=localServer().track();val bytes=ByteArray(512*1024){(it*31).toByte()}
         Thread.ofVirtual().start {runCatching {server.accept().use {s->s.getInputStream().readNBytes(handshake(host).size);s.getOutputStream().write(bytes);s.getOutputStream().flush()}}}
         val hub=hub();hub.applyPolicy(policy())
         val agent=DirectRelayAgent({RelayEndpoint("127.0.0.1",hub.securePort!!,DirectRelayCrypto.issue(secret,relayId,agentId,1,60_000))},{server.localPort}).track().also {it.start()}

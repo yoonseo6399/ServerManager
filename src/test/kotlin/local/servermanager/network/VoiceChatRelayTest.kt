@@ -16,7 +16,7 @@ class VoiceChatRelayTest {
         return ByteArrayOutputStream().also {v(it,b.size());it.write(b.toByteArray())}.toByteArray()
     }
     private class Game(val marker:String):AutoCloseable {
-        val tcp=ServerSocket(0);val udp=DatagramSocket(InetSocketAddress("127.0.0.1",0));val count=AtomicInteger();val clients=CopyOnWriteArrayList<Socket>()
+        val tcp=localServer();val udp=DatagramSocket(InetSocketAddress("127.0.0.1",0));val count=AtomicInteger();val clients=CopyOnWriteArrayList<Socket>()
         init {
             Thread.ofVirtual().start {while(!tcp.isClosed){val s=runCatching {tcp.accept()}.getOrNull() ?: break;clients.add(s);Thread.ofVirtual().start {s.use {runCatching {val b=ByteArray(65536);while(true){val n=s.getInputStream().read(b);if(n<0)break;s.getOutputStream().write(b,0,n);s.getOutputStream().flush()}}}}}}
             Thread.ofVirtual().start {val b=ByteArray(16384);while(!udp.isClosed)try {val p=DatagramPacket(b,b.size);udp.receive(p);count.incrementAndGet();val r=marker.toByteArray()+p.data.copyOf(p.length);udp.send(DatagramPacket(r,r.size,p.socketAddress))}catch(_:Exception){break}}

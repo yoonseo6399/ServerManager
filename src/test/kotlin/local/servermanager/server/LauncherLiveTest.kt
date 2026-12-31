@@ -4,7 +4,6 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import java.net.ServerSocket
 import java.nio.file.Path
 import java.util.Properties
 import java.util.concurrent.CountDownLatch
@@ -22,7 +21,7 @@ class LauncherLiveTest {
         val javaExecutable=Path.of(System.getProperty("java.home"),"bin/java").toString()
         val catalog=LauncherCatalog(temp.resolve("catalog"))
         val version=if(loader=="NeoForge")"21.1.252" else catalog.versions(loader,"1.21.1").versions.first()
-        val instance=Instance("test",loader,loader=loader,loaderVersion=version,port=ServerSocket(0).use {it.localPort},memoryMb=1024,javaPath=javaExecutable)
+        val instance=Instance("test",loader,loader=loader,loaderVersion=version,port=freePort(),memoryMb=1024,javaPath=javaExecutable)
         val installer=LauncherInstaller(catalog)
         installer.install(instance,server,temp.resolve("installer.jar"),{args ->
             val log=temp.resolve("installer.log")

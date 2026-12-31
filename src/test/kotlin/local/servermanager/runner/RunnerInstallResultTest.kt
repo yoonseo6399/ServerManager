@@ -7,7 +7,6 @@ import org.springframework.web.socket.CloseStatus
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
 import org.springframework.web.socket.handler.ExceptionWebSocketHandlerDecorator
-import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -16,7 +15,7 @@ import kotlin.io.path.*
 import kotlin.test.*
 
 class RunnerInstallResultTest {
-    private fun create(manager:ServerManager)=manager.create(CreateRequest("late-install-fixture","21.1.249",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+    private fun create(manager:ServerManager)=manager.create(CreateRequest("late-install-fixture","21.1.249",freePort(),512))["config"] as Instance
     private fun cleanup(manager:ServerManager,id:String) {
         manager.shutdown()
         manager.root.resolve(id).toFile().deleteRecursively()

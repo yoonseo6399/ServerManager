@@ -25,7 +25,7 @@ class RunnerEndpointReuseTest {
             val handle=other.toHandle();val end=System.currentTimeMillis()+5000
             while(handle.info().startInstant().isEmpty && System.currentTimeMillis()<end)Thread.sleep(20)
             val reusedStart=handle.info().startInstant().orElseThrow().toEpochMilli()-60_000
-            val port=java.net.ServerSocket(0).use {it.localPort}
+            val port=freePort()
             home.resolve("host/endpoint.json").writeText(mapper.writeValueAsString(HostEndpoint(port,"c2VjcmV0",other.pid(),"0.7.0-beta.49",1,1,reusedStart)))
             val key=Base64.getUrlEncoder().withoutPadding().encodeToString(KeyPairGenerator.getInstance("Ed25519").generateKeyPair().private.encoded)
             // Throwaway identity; the manager is an unreachable loopback port so nothing leaves the machine.

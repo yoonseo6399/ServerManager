@@ -71,6 +71,7 @@ class GameHostTest {
         Thread.sleep(700) // the game keeps talking while nobody is attached
         val b=GameHostClient.connect(home,"controller-new").track();val consoleB=Console().also {it.hook(b)}
         assertEquals(listOf("srv"),b.initial.filter {it.alive && it.managed}.map {it.id})
+        Thread.sleep(400);assertEquals(emptyList(),consoleB.seqs.toList(),"what the game prints before it is taken over comes with the replay")
         val adopted=b.adopt("srv",lastSeenByOld) ?: fail("running game must be adoptable")
         assertEquals(pid,adopted.pid(),"same game process")
         await("replay and live output"){consoleB.seqs.size>=6}

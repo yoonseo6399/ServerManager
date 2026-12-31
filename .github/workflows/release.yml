@@ -67,6 +67,7 @@ jobs:
   release:
     needs: windows-runtime-upgrade
     runs-on: macos-15
+    timeout-minutes: 60 # usually 10 to 15; a suite that hangs must not hold the Mac for six hours
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

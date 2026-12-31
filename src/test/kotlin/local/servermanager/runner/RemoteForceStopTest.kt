@@ -11,7 +11,6 @@ import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketMessage
 import org.springframework.web.socket.WebSocketSession
 import java.io.ByteArrayOutputStream
-import java.net.ServerSocket
 import java.net.http.WebSocket
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
@@ -27,7 +26,7 @@ class RemoteForceStopTest {
 
     @DisabledOnOs(OS.WINDOWS)
     @Test fun `stuck remote stop targets observed pid cancels restart and retains handoff lease`() {
-        val manager=ServerManager();val i=manager.create(CreateRequest("force-stop","21.1.249",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val manager=ServerManager();val i=manager.create(CreateRequest("force-stop","21.1.249",freePort(),512))["config"] as Instance
         var sent:Pair<String,Long>?=null;var fail=false
         manager.attachRemoteController(object:RemoteController {
             override fun start(instance:Instance){}

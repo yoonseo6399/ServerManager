@@ -20,7 +20,7 @@ import kotlin.test.*
 class RunnerGatewayTest {
     @Test fun `authenticated running report restores relay after manager restart without starting Minecraft`() {
         val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java);val network=mock(GameNetwork::class.java)
-        val port=java.net.ServerSocket(0).use {it.localPort}
+        val port=freePort()
         val instance=Instance("recover","test",loaderVersion="21.1.249",port=25565,memoryMb=512,javaPath="java",runnerId="runner")
         val runtime=RuntimeState().apply {state="RUNNING";remotePid=42L}
         val device=RunnerDevice("runner","fixture","MAC","user","key","now",version="0.4.10",allowedInstanceIds=setOf("recover"))
@@ -66,7 +66,7 @@ class RunnerGatewayTest {
     }
     @org.junit.jupiter.api.Timeout(30)
     @Test fun `a player who stopped reading holds up neither other players nor control messages`() {
-        val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java);val port=ServerSocket(0).use {it.localPort}
+        val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java);val port=freePort()
         val instance=Instance("a","test",loaderVersion="21.1.249",port=port,memoryMb=512,javaPath="java",runnerId="runner")
         `when`(registry.active("runner")).thenReturn(RunnerDevice("runner","fixture","MAC","user","key","now",version="0.4.10",allowedInstanceIds=setOf("a")));`when`(registry.online("runner")).thenReturn(true)
         val runner=runner(manager,registry);val sockets=mutableListOf<Socket>()
@@ -169,7 +169,7 @@ class RunnerGatewayTest {
     }
     @Test fun `diagnostics reject old runners before sending start and carry isolated context on new runners`() {
         val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java)
-        val instance=Instance("a","A",loaderVersion="21.1.252",port=ServerSocket(0).use {it.localPort},memoryMb=512,javaPath="java",runnerId="runner",diagnosticSession=java.util.UUID.randomUUID().toString())
+        val instance=Instance("a","A",loaderVersion="21.1.252",port=freePort(),memoryMb=512,javaPath="java",runnerId="runner",diagnosticSession=java.util.UUID.randomUUID().toString())
         val device=RunnerDevice("runner","fixture","MAC","user","key","now",version="0.4.2",allowedInstanceIds=setOf("a"))
         `when`(registry.active("runner")).thenReturn(device);`when`(registry.online("runner")).thenReturn(true)
         val session=mock(WebSocketSession::class.java);`when`(session.attributes).thenReturn(mutableMapOf<String,Any>("runnerId" to "runner"));`when`(session.isOpen).thenReturn(true)
@@ -201,7 +201,7 @@ class RunnerGatewayTest {
         gateway.completed(instance)
     }
     @Test fun `two computers share one public port without mixing streams and one stop leaves the other online`() {
-        val port=ServerSocket(0).use {it.localPort}
+        val port=freePort()
         val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java);val network=mock(GameNetwork::class.java)
         `when`(network.config()).thenReturn(GameNetworkConfig(enabled=true,sableUdpEnabled=true,port=port,baseDomain="server.example.com"))
         `when`(network.resolve("alpha.server.example.com")).thenReturn("alpha")
@@ -274,7 +274,7 @@ class RunnerGatewayTest {
     }
     @Test fun `a server whose players were just disconnected can be started again at once`() {
         for(shared in listOf(true,false)) {
-            val port=ServerSocket(0).use {it.localPort};val registry=mock(RunnerRegistry::class.java);val network=mock(GameNetwork::class.java);val mapper=jacksonObjectMapper()
+            val port=freePort();val registry=mock(RunnerRegistry::class.java);val network=mock(GameNetwork::class.java);val mapper=jacksonObjectMapper()
             `when`(network.config()).thenReturn(GameNetworkConfig(enabled=shared,port=port,baseDomain="server.example.com"));`when`(network.resolve("alpha.server.example.com")).thenReturn("alpha")
             `when`(registry.active("runner")).thenReturn(RunnerDevice("runner","fixture","MAC","user","key","now",version="0.7.0",allowedInstanceIds=setOf("alpha")));`when`(registry.online("runner")).thenReturn(true)
             val opened=java.util.concurrent.LinkedBlockingQueue<Int>();val received=java.util.concurrent.LinkedBlockingQueue<Int>();val session=mock(WebSocketSession::class.java)
@@ -299,7 +299,7 @@ class RunnerGatewayTest {
         }
     }
     @Test fun `public game socket relays bytes to and from authorized runner`() {
-        val port=ServerSocket(0).use { it.localPort }
+        val port=freePort()
         val manager=mock(ServerManager::class.java)
         val registry=mock(RunnerRegistry::class.java)
         val runner=RunnerDevice("runner","test","MAC","user","key","now",allowedInstanceIds=setOf("instance"))

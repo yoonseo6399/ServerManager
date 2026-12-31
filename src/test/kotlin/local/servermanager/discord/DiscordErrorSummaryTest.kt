@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test
 import org.mockito.Mockito.*
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import java.net.ServerSocket
 import kotlin.io.path.*
 import kotlin.test.*
 
@@ -61,7 +60,7 @@ java.lang.RuntimeException: unrelated mod diagnostics
         assertTrue(r.fields().all {it.second.length<=1024});assertFalse(r.fields().joinToString().contains("at TRANSFORMER"))
     }
     @Test fun `nonfatal errors increment panel count without a queued notification and exit keeps immutable summary`() {
-        val manager=ServerManager();val i=manager.create(CreateRequest("fatal summary","21.1.219",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val manager=ServerManager();val i=manager.create(CreateRequest("fatal summary","21.1.219",freePort(),512))["config"] as Instance
         manager.attachRemoteController(object:RemoteController {
             override fun start(instance:Instance){}
             override fun stop(instance:Instance){}

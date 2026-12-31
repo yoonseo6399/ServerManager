@@ -21,10 +21,9 @@ class DirectRelayManagerTest {
     @AfterEach fun cleanup(){closeables.reversed().forEach {runCatching {it.close()}}}
     private val host="play.example.com"
     private val controlBytes=AtomicLong()
-    private fun freePort()=ServerSocket(0).use {it.localPort}
 
     private class Echo:AutoCloseable {
-        val server=ServerSocket(0);val seen=java.util.concurrent.CopyOnWriteArrayList<String>()
+        val server=localServer();val seen=java.util.concurrent.CopyOnWriteArrayList<String>()
         init {Thread.ofVirtual().start {while(!server.isClosed){val s=runCatching {server.accept()}.getOrNull() ?: break
             Thread.ofVirtual().start {runCatching {val b=ByteArray(65536);val i=s.getInputStream();val o=s.getOutputStream();while(true){val n=i.read(b);if(n<0)break;seen.add(String(b,0,minOf(n,16)));o.write(b,0,n);o.flush()}}}}}}
         override fun close(){server.close()}

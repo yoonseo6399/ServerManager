@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito.*
 import java.nio.file.Path
-import java.net.ServerSocket
 import kotlin.io.path.*
 import kotlin.test.*
 
@@ -39,7 +38,7 @@ class AutoRestartTest {
     }
     @Test fun `remote crash waits for cloud and worker then retries once while canceled and stale runs stay stopped`() {
         val manager=ServerManager()
-        val i=manager.create(CreateRequest("restart regression","21.1.219",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val i=manager.create(CreateRequest("restart regression","21.1.219",freePort(),512))["config"] as Instance
         var starts=0
         manager.attachRemoteController(object:RemoteController {
             override fun start(instance:Instance){starts++}
@@ -77,7 +76,7 @@ class AutoRestartTest {
     @Test fun `actual local process emits ready once then records crash report and separates manual stop`() {
         val manager=ServerManager()
         val javaBin=Path.of(System.getProperty("java.home"),"bin/java")
-        val i=manager.create(CreateRequest("process exit regression","1.21.1",ServerSocket(0).use {it.localPort},512,javaBin.toString(),"Vanilla","1.21.1"))["config"] as Instance
+        val i=manager.create(CreateRequest("process exit regression","1.21.1",freePort(),512,javaBin.toString(),"Vanilla","1.21.1"))["config"] as Instance
         val signals=java.util.concurrent.CopyOnWriteArrayList<ServerSignal>();val sub=manager.onSignal {signals.add(it)}
         val source=temp.resolve("FakeMinecraft.java")
         source.writeText("""import java.nio.file.*;import java.io.*;public class FakeMinecraft {public static void main(String[] args)throws Exception {System.out.println("Done (0.1s)! For help, type help");System.out.println("Done (duplicate)! For help, type help");BufferedReader in=new BufferedReader(new InputStreamReader(System.in));String line;while((line=in.readLine())!=null){if(line.equals("crash")){Files.createDirectories(Path.of("crash-reports"));Files.writeString(Path.of("crash-reports/crash-current-server.txt"),"Minecraft Crash Report - fixture");System.exit(42);}if(line.equals("stop"))return;}}}""")

@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.mockito.Mockito.*
 import org.springframework.web.socket.*
-import java.net.ServerSocket
 import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -18,7 +17,7 @@ class RunnerTcpRelayTest {
     @Test @Timeout(15) fun `selected relay reaches game runner through authenticated central routing and reconnect needs capability`() {
         val mapper=jacksonObjectMapper()
         val manager=mock(ServerManager::class.java);val registry=mock(RunnerRegistry::class.java);val network=mock(GameNetwork::class.java)
-        val centralPort=ServerSocket(0).use {it.localPort};val ingressPort=ServerSocket(0).use {it.localPort}
+        val centralPort=freePort();val ingressPort=freePort()
         val config=GameNetworkConfig(enabled=true,port=centralPort,baseDomain="server.example.com",relayRunnerId="relay")
         `when`(network.config()).thenReturn(config);`when`(network.resolve("alpha.server.example.com")).thenReturn("alpha")
         val gateway=RunnerGateway(registry,manager,network)

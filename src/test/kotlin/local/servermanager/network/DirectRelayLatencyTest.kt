@@ -6,7 +6,6 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -37,7 +36,7 @@ class DirectRelayLatencyTest {
 
     /** Fake game: skips the forwarded handshake, streams bulk frames, echoes PING frames immediately. */
     private class StreamingGame(val skip:Int):AutoCloseable {
-        val server=ServerSocket(0)
+        val server=localServer()
         init {Thread.ofVirtual().start {while(!server.isClosed){val s=runCatching {server.accept()}.getOrNull() ?: break;s.tcpNoDelay=true
             val out=DataOutputStream(s.getOutputStream())
             fun frame(type:Int,payload:ByteArray)=synchronized(out){out.writeByte(type);out.writeInt(payload.size);out.write(payload);out.flush()}

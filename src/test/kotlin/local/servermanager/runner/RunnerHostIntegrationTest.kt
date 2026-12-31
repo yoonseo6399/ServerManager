@@ -25,7 +25,7 @@ class RunnerHostIntegrationTest {
         JarOutputStream(flat.outputStream()).use {out->JarFile(jar.toFile()).use {input->input.entries().asSequence().filter {it.name.startsWith("BOOT-INF/classes/") && !it.isDirectory}.forEach {entry->out.putNextEntry(JarEntry(entry.name.removePrefix("BOOT-INF/classes/")));input.getInputStream(entry).use {it.copyTo(out)};out.closeEntry()}}}
         val agentId=UUID.randomUUID().toString();val relayId=UUID.randomUUID().toString();val id=UUID.randomUUID().toString()
         val folder=home.resolve("instances/$id").createDirectories();folder.resolve("server").createDirectories()
-        val echo=ServerSocket(0);val peers=CopyOnWriteArrayList<Socket>()
+        val echo=localServer();val peers=CopyOnWriteArrayList<Socket>()
         Thread.ofVirtual().start {while(!echo.isClosed){val s=runCatching {echo.accept()}.getOrNull() ?: break;peers.add(s);Thread.ofVirtual().start {runCatching {s.getInputStream().copyTo(s.getOutputStream())}}}}
         val instance=Instance(id,"Fake",loader="Fabric",loaderVersion="test",port=echo.localPort,memoryMb=512,javaPath=javaBin,runnerId=agentId,fileSyncEnabled=false)
         folder.resolve("instance.json").writeText(mapper.writeValueAsString(instance))

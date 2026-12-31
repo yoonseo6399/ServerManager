@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test
 import org.mockito.Mockito.*
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
-import java.net.ServerSocket
 import kotlin.io.path.*
 import kotlin.test.*
 
@@ -34,7 +33,7 @@ class RemoteRuntimeSettingsTest {
         RunnerMemory(maxHeap+1024,3000,1024,maxHeap,0,maxHeap),features=features)
     private fun remoteInstance(runner:FakeRunner):Instance {
         manager.attachRemoteController(runner)
-        val i=manager.create(CreateRequest("remote-runtime-fixture","21.1.249",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val i=manager.create(CreateRequest("remote-runtime-fixture","21.1.249",freePort(),512))["config"] as Instance
         created+=i.id
         manager.serverDir(i.id).resolve("server-manager-runtime.json").writeText("""{"loader":"NeoForge","minecraft":"1.21.1","loaderVersion":"21.1.249","requiredJava":21}""")
         manager.assignRunner(i.id,"runner")

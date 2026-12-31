@@ -1,13 +1,12 @@
 package local.servermanager
 
 import org.junit.jupiter.api.Test
-import java.net.ServerSocket
 import kotlin.io.path.*
 import kotlin.test.*
 
 class FolderImportTest {
     @Test fun `normal upload and download progress remains 64 bit and only an active assigned lease can report`() {
-        val manager=ServerManager();val instance=manager.create(CreateRequest("regular-transfer","21.1.219",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val manager=ServerManager();val instance=manager.create(CreateRequest("regular-transfer","21.1.219",freePort(),512))["config"] as Instance
         manager.attachRemoteController(object:RemoteController {
             override fun start(instance:Instance){}
             override fun stop(instance:Instance){}
@@ -37,7 +36,7 @@ class FolderImportTest {
         } finally {manager.shutdown();manager.root.resolve(instance.id).toFile().deleteRecursively()}
     }
     @Test fun `import reserves stopped instance supports 20 GiB status and finishes without starting or stop alerts`() {
-        val manager=ServerManager();val instance=manager.create(CreateRequest("folder-import-test","21.1.219",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val manager=ServerManager();val instance=manager.create(CreateRequest("folder-import-test","21.1.219",freePort(),512))["config"] as Instance
         val signals=mutableListOf<String>();var ticket="";var starts=0
         val controller=object:RemoteController {
             override fun start(instance:Instance){starts++}
@@ -76,7 +75,7 @@ class FolderImportTest {
         } finally {sub.close();manager.shutdown();manager.root.resolve(instance.id).toFile().deleteRecursively()}
     }
     @Test fun `failed or unsupported import keeps old files and releases only its own request`() {
-        val manager=ServerManager();val instance=manager.create(CreateRequest("folder-failure","21.1.219",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val manager=ServerManager();val instance=manager.create(CreateRequest("folder-failure","21.1.219",freePort(),512))["config"] as Instance
         var ticket=""
         manager.attachRemoteController(object:RemoteController {
             override fun start(instance:Instance){}

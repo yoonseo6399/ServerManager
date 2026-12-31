@@ -6,7 +6,6 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.Path
@@ -22,7 +21,6 @@ class HostedRelayTest {
     private fun <T:AutoCloseable> T.track():T{closeables.add(this);return this}
     private val mapper=jacksonObjectMapper()
     private fun javaBin()=Path.of(System.getProperty("java.home"),"bin","java").toString()
-    private fun freePort()=ServerSocket(0).use {it.localPort}
     private fun await(m:String,t:Long=15000,tick:()->Unit={},c:()->Boolean){val end=System.currentTimeMillis()+t;while(true){tick();if(c())return;assertTrue(System.currentTimeMillis()<end,m);Thread.sleep(40)}}
     private fun varint(o:ByteArrayOutputStream,v0:Int){var v=v0;while(true){if(v and 0x7f.inv()==0){o.write(v);return};o.write(v and 0x7f or 0x80);v=v ushr 7}}
     private fun handshake(host:String):ByteArray {val b=ByteArrayOutputStream();varint(b,0);varint(b,767);val n=host.toByteArray();varint(b,n.size);b.write(n);b.write(0x63);b.write(0xdd);varint(b,2);val p=ByteArrayOutputStream();varint(p,b.size());b.writeTo(p);return p.toByteArray()}
@@ -55,7 +53,7 @@ class HostedRelayTest {
         RelayConsentStore(relayHome){null}.set(true,"test")
         listOf(relayHome,agentHome).forEach {GameHostService(it,"0.5.2").track().also {s->assertTrue(s.start())}}
         // Fake "Minecraft": a hosted process that reports ready, plus a TCP echo on the game port.
-        val echo=ServerSocket(0).track();Thread.ofVirtual().start {while(!echo.isClosed){val s=runCatching {echo.accept()}.getOrNull() ?: break;Thread.ofVirtual().start {runCatching {val i=s.getInputStream();val o=s.getOutputStream();val b=ByteArray(65536);while(true){val n=i.read(b);if(n<0)break;o.write(b,0,n);o.flush()}}}}}
+        val echo=localServer().track();Thread.ofVirtual().start {while(!echo.isClosed){val s=runCatching {echo.accept()}.getOrNull() ?: break;Thread.ofVirtual().start {runCatching {val i=s.getInputStream();val o=s.getOutputStream();val b=ByteArray(65536);while(true){val n=i.read(b);if(n<0)break;o.write(b,0,n);o.flush()}}}}}
         val seed=GameHostClient.connect(agentHome,"seed").track()
         seed.start(inst,listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",gameDir.toString(),"chatter"),gameDir,System.getenv(),port=echo.localPort);seed.close()
         val gamePort=freePort();val securePort=freePort()
@@ -111,7 +109,7 @@ class HostedRelayTest {
         java.util.zip.ZipOutputStream(mods.resolve("sable-fixture.jar").outputStream()).use {z->z.putNextEntry(java.util.zip.ZipEntry("META-INF/neoforge.mods.toml"));z.write("modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\nlicense=\"MIT\"\n[[mods]]\nmodId=\"sable\"\nversion=\"2.0.6\"\n".toByteArray());z.closeEntry()}
         RelayConsentStore(relayHome){null}.set(true,"test")
         listOf(relayHome,agentHome).forEach {assertTrue(GameHostService(it,"test").track().start())}
-        val echo=ServerSocket(0).track();val source=java.util.concurrent.atomic.AtomicInteger()
+        val echo=localServer().track();val source=java.util.concurrent.atomic.AtomicInteger()
         Thread.ofVirtual().start {while(!echo.isClosed){val s=runCatching {echo.accept()}.getOrNull() ?: break;source.set(s.port);Thread.ofVirtual().start {s.use {runCatching {val b=ByteArray(4096);while(true){val n=s.getInputStream().read(b);if(n<0)break;s.getOutputStream().write(b,0,n);s.getOutputStream().flush()}}}}}}
         val gameUdp=java.net.DatagramSocket(java.net.InetSocketAddress("127.0.0.1",echo.localPort)).track()
         Thread.ofVirtual().start {while(!gameUdp.isClosed)try {val p=java.net.DatagramPacket(ByteArray(256),256);gameUdp.receive(p);val b=if(p.data[0].toInt()==3)byteArrayOf(4) else byteArrayOf(0,42);gameUdp.send(java.net.DatagramPacket(b,b.size,p.socketAddress))}catch(_:Exception){break}}

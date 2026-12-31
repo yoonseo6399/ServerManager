@@ -44,6 +44,8 @@ tasks.test {
     dependsOn(tasks.bootJar) // Packaged-host/runner fixtures must use this source, including on a clean CI checkout.
     useJUnitPlatform()
     testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+    // GitHub's Macs have three processors. `-PtestProcessors=3` shows on any computer what happens only with few of them.
+    providers.gradleProperty("testProcessors").orNull?.let { jvmArgs("-XX:ActiveProcessorCount=$it") }
     // A live benchmark is a measurement, never a reusable cached test result.
     if (providers.environmentVariable("LOCAL_MODELS_BENCHMARK").orNull == "true") outputs.upToDateWhen { false }
     if (providers.environmentVariable("PI_AGENT_LIVE").orNull == "true") outputs.upToDateWhen { false }

@@ -126,9 +126,23 @@ class HostReconnectTest {
         } finally {manager.countDown()}
     }
 
+    /** One reader more than there are processors: were the wait to keep its carrier thread, the last one would never get to run. */
+    @Test fun `readers waiting for output leave room for every other virtual thread`() {
+        val consoles=List(Runtime.getRuntime().availableProcessors()+1) {QueueInputStream()};val lines=CopyOnWriteArrayList<String>()
+        val begun=CountDownLatch(consoles.size);val ended=CountDownLatch(consoles.size)
+        try {
+            consoles.forEach {console->Thread.ofVirtual().start {begun.countDown();console.bufferedReader().forEachLine {lines.add(it)};ended.countDown()}}
+            assertTrue(begun.await(5,TimeUnit.SECONDS),"every reader starts while the others wait")
+            consoles.forEachIndexed {i,console->console.put("line $i\n".toByteArray())}
+            await("every reader gets its line",5000){lines.size==consoles.size}
+        } finally {consoles.forEach {it.finish()}}
+        assertTrue(ended.await(5,TimeUnit.SECONDS),"every reader ends with its console")
+        assertEquals(consoles.indices.map {"line $it"}.toSet(),lines.toSet())
+    }
+
     @Test fun `accept loops survive a failed accept and end when the listener closes`() {
         var failures=3
-        val listener=object:ServerSocket(0) {override fun accept():Socket {if(failures-->0)throw java.net.SocketException("Too many open files");return super.accept()}}
+        val listener=object:ServerSocket(0,50,java.net.InetAddress.getByName("127.0.0.1")) {override fun accept():Socket {if(failures-->0)throw java.net.SocketException("Too many open files");return super.accept()}}
         val accepted=CountDownLatch(1);val ended=CountDownLatch(1)
         Thread.ofVirtual().start {while(true){val socket=listener.nextConnection(pauseMillis=10) ?: break;socket.close();accepted.countDown()};ended.countDown()}
         Socket("127.0.0.1",listener.localPort).use {assertTrue(accepted.await(5,TimeUnit.SECONDS),"the port must still be served")}

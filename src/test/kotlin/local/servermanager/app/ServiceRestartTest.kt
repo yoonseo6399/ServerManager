@@ -7,7 +7,6 @@ import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import java.nio.file.Path
-import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.*
@@ -51,7 +50,7 @@ class ServiceRestartTest {
         fixture {_,d->home.resolve("updates").createDirectories().resolve("pending.txt").writeText("future");assertEquals("UPDATE_PENDING",d.serviceRestartStatus().reason);assertFails {d.requestServiceRestart()}}
     }
     @Test fun `work starting after acceptance cancels manual restart and permits retry when idle`()=fixture {manager,desktop->
-        val id=(manager.create(CreateRequest("restart-fixture","21.1.264",ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava))["config"] as Instance).id
+        val id=(manager.create(CreateRequest("restart-fixture","21.1.264",freePort(),512,javaPath=fixtureJava))["config"] as Instance).id
         try {
             manager.runtime(id).state="STOPPED"
             var exits=0;desktop.restartProcess={exits++}
@@ -65,7 +64,7 @@ class ServiceRestartTest {
         } finally {manager.runtime(id).process=null;manager.runtime(id).state="STOPPED";manager.root.resolve(id).toFile().deleteRecursively()}
     }
     @Test fun `manager maintenance gate opens only after verified local handoff recovery`()=fixture {manager,desktop->
-        val cfg=manager.create(CreateRequest("off-handoff-restart-fixture","21.1.264",ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava))["config"] as Instance
+        val cfg=manager.create(CreateRequest("off-handoff-restart-fixture","21.1.264",freePort(),512,javaPath=fixtureJava))["config"] as Instance
         val id=cfg.id
         val controller=mock(RemoteController::class.java)
         manager.attachRemoteController(controller)

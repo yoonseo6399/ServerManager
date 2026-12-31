@@ -1,7 +1,6 @@
 package local.servermanager
 
 import org.junit.jupiter.api.Test
-import java.net.ServerSocket
 import net.dv8tion.jda.api.EmbedBuilder
 import kotlin.io.path.*
 import kotlin.test.*
@@ -22,7 +21,7 @@ class StartActorTest {
         assertTrue(auto.build().fields.any {it.value=="자동 재시작"})
     }
     @Test fun `accepted run retains its actor until ready and remote restart attributes only the next run`() {
-        val manager=ServerManager();val i=manager.create(CreateRequest("start actor","21.1.219",ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava))["config"] as Instance
+        val manager=ServerManager();val i=manager.create(CreateRequest("start actor","21.1.219",freePort(),512,javaPath=fixtureJava))["config"] as Instance
         manager.attachRemoteController(object:RemoteController {
             override fun start(instance:Instance){}
             override fun stop(instance:Instance){}

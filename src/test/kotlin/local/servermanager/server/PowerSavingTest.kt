@@ -2,7 +2,6 @@ package local.servermanager
 
 import org.junit.jupiter.api.Test
 import java.time.Instant
-import java.net.ServerSocket
 import kotlin.io.path.*
 import kotlin.test.*
 
@@ -35,7 +34,7 @@ class PowerSavingTest {
         assertEquals(0,timer.emptySeconds)
     }
     @Test fun `policy defaults off persists and rejects out of range or an in-flight final check`() {
-        val manager=ServerManager();val id=(manager.create(CreateRequest("power-test","21.1.219",ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava))["config"] as Instance).id
+        val manager=ServerManager();val id=(manager.create(CreateRequest("power-test","21.1.219",freePort(),512,javaPath=fixtureJava))["config"] as Instance).id
         val power=PowerSaving(manager)
         try {
             assertEquals(PowerPolicy(),power.status(id).config)
@@ -55,7 +54,7 @@ class PowerSavingTest {
         } finally {power.close();manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()}
     }
     @Test fun `remote confirmations bind to selected device and request and rejection resets activity`() {
-        val manager=ServerManager();val id=(manager.create(CreateRequest("remote-power","21.1.219",ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava))["config"] as Instance).id
+        val manager=ServerManager();val id=(manager.create(CreateRequest("remote-power","21.1.219",freePort(),512,javaPath=fixtureJava))["config"] as Instance).id
         manager.assignRunner(id,"device-a");val r=manager.runtime(id)
         try {
             r.state="RUNNING";r.idleCheckPending=true;r.idleRequestId="ticket"
@@ -69,7 +68,7 @@ class PowerSavingTest {
         } finally {manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()}
     }
     @Test fun `durable runner idle exit survives lost acknowledgement and central memory reset without crash notice or auto restart`() {
-        val manager=ServerManager();val id=(manager.create(CreateRequest("idle-exit", "21.1.219",ServerSocket(0).use {it.localPort},512,javaPath=fixtureJava))["config"] as Instance).id
+        val manager=ServerManager();val id=(manager.create(CreateRequest("idle-exit", "21.1.219",freePort(),512,javaPath=fixtureJava))["config"] as Instance).id
         manager.assignRunner(id,"device-a");val r=manager.runtime(id)
         val signals=mutableListOf<ServerSignal>();val sub=manager.onSignal {signals.add(it)}
         try {

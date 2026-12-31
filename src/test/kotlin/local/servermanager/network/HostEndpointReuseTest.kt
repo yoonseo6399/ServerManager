@@ -25,7 +25,7 @@ class HostEndpointReuseTest {
         return h
     }
     private fun started(h:ProcessHandle)=h.info().startInstant().orElseThrow().toEpochMilli()
-    private fun closedPort()=java.net.ServerSocket(0).use {it.localPort}
+    private fun closedPort()=freePort()
     private fun home(pid:Long,startMillis:Long):Path {
         val home=Files.createTempDirectory("endpoint-reuse");home.resolve("host").createDirectories()
         home.resolve("host/endpoint.json").writeText(mapper.writeValueAsString(HostEndpoint(closedPort(),"c2VjcmV0",pid,"0.7.0-beta.49",1,1,startMillis)))

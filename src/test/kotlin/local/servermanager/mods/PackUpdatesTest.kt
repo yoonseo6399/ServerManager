@@ -3,7 +3,6 @@ package local.servermanager
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -28,7 +27,7 @@ class PackUpdatesTest {
         return updates.status(id)!!.also {assertEquals(phase,it.phase,it.message)}
     }
     private fun fixture(isRemote:Boolean=false,action:(ServerManager,PackUpdates,String,Path)->Unit) {
-        val manager=ServerManager();val instance=manager.create(CreateRequest("pack-${UUID.randomUUID()}","0.16.14",ServerSocket(0).use {it.localPort},512,loader="Fabric"))["config"] as Instance
+        val manager=ServerManager();val instance=manager.create(CreateRequest("pack-${UUID.randomUUID()}","0.16.14",freePort(),512,loader="Fabric"))["config"] as Instance
         val id=instance.id;val central=manager.originalServerDir(id);val base=if(isRemote)temp.resolve("runner-${UUID.randomUUID()}").createDirectories() else central
         val api=object:ModrinthLookup {override fun versionsFromHashes(hashes:List<String>)=emptyMap<String,RinVersion>();override fun projects(ids:Collection<String>)=emptyList<RinProject>()}
         val catalog=ModrinthCatalog(api);val importer=MrpackImporter(manager,catalog);val mods=ModManagement(manager,catalog);val updates=PackUpdates(manager,importer,catalog,mods)

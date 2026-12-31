@@ -5,7 +5,6 @@ import org.mockito.Mockito.*
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import java.net.ServerSocket
 import java.util.UUID
 import kotlin.io.path.*
 import kotlin.test.*
@@ -14,7 +13,7 @@ class RemoteConsoleTest {
     @TempDir lateinit var temp:Path
     private fun fixture(action:(ServerManager,String)->Unit) {
         val manager=ServerManager()
-        val id=(manager.create(CreateRequest("remote-console-${UUID.randomUUID()}","21.1.264",ServerSocket(0).use {it.localPort},512))["config"] as Instance).id
+        val id=(manager.create(CreateRequest("remote-console-${UUID.randomUUID()}","21.1.264",freePort(),512))["config"] as Instance).id
         try {manager.assignRunner(id,"runner");action(manager,id)}
         finally {manager.runtime(id).state="STOPPED";manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()}
     }

@@ -69,7 +69,7 @@ object DirectRelayProcessMain {
         val home=Path.of(a[1]);val controlPort=a[2].toInt();val runnerId=a[3]
         var echo:ServerSocket?=null
         if(agent) {
-            echo=ServerSocket(0);Files.writeString(Path.of(a[4]),echo.localPort.toString())
+            echo=localServer();Files.writeString(Path.of(a[4]),echo.localPort.toString())
             Thread {while(true){val s=echo.accept();Thread {runCatching {val b=ByteArray(65536);val i=s.getInputStream();val o=s.getOutputStream();while(true){val n=i.read(b);if(n<0)break;o.write(b,0,n);o.flush()}}}.start()}}.also {it.isDaemon=true}.start()
         }
         val out=java.util.concurrent.atomic.AtomicReference<PrintWriter?>()

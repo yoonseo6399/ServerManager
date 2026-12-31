@@ -20,7 +20,7 @@ class SableLiveTest {
         val source=Path.of(System.getenv("SM_LIVE_SABLE_JAR") ?: error("Supply a legally obtained Sable2.0.6 JAR; it is never redistributed"))
         assertEquals("2.0.6",SableIdentity.version(source))
         val server=temp.resolve("server").also {it.createDirectories()}
-        val port=java.net.ServerSocket(0).use {it.localPort}
+        val port=freePort()
         val instance=Instance("fixture","Sable",loaderVersion="21.1.249",port=port,memoryMb=1024,javaPath=Path.of(System.getProperty("java.home"),"bin/java").toString())
         val installer=LauncherInstaller(LauncherCatalog(temp.resolve("catalog")))
         installer.install(instance,server,temp.resolve("installer.jar"),{args->

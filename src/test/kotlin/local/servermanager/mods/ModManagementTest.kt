@@ -2,7 +2,6 @@ package local.servermanager
 
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -32,7 +31,7 @@ class ModManagementTest {
         override fun projects(ids:Collection<String>)=ids.map {RinProject(it,it,it,"required",environment="client_and_server")}
     }
     private fun fixture(action:(ServerManager,ModManagement,String)->Unit) {
-        val manager=ServerManager();val id=(manager.create(CreateRequest("mod-test-${UUID.randomUUID()}","0.16.14",ServerSocket(0).use {it.localPort},512,loader="Fabric"))["config"] as Instance).id
+        val manager=ServerManager();val id=(manager.create(CreateRequest("mod-test-${UUID.randomUUID()}","0.16.14",freePort(),512,loader="Fabric"))["config"] as Instance).id
         val modrinth=FakeModrinth();val mods=ModManagement(manager,ModrinthCatalog(modrinth))
         try {
             manager.root.resolve(id).resolve("installed.ok").writeText("0.16.14");manager.runtime(id).state="STOPPED"

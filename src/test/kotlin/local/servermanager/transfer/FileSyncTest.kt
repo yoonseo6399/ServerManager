@@ -1,13 +1,12 @@
 package local.servermanager
 
 import org.junit.jupiter.api.Test
-import java.net.ServerSocket
 import kotlin.io.path.*
 import kotlin.test.*
 
 class FileSyncTest {
     @Test fun `sync off pins runner blocks central writes and reenabling waits for current runner import`() {
-        val manager=ServerManager();val i=manager.create(CreateRequest("sync-policy","21.1.249",ServerSocket(0).use {it.localPort},512))["config"] as Instance
+        val manager=ServerManager();val i=manager.create(CreateRequest("sync-policy","21.1.249",freePort(),512))["config"] as Instance
         var ticket="";var starts=0
         manager.attachRemoteController(object:RemoteController {
             override fun start(instance:Instance){starts++}
@@ -33,7 +32,7 @@ class FileSyncTest {
         }finally{manager.shutdown();manager.root.resolve(i.id).toFile().deleteRecursively()}
     }
     @Test fun `remote installation never runs central installer and local only stop releases lease without sync`() {
-        val manager=ServerManager();val i=manager.create(CreateRequest("remote-install","21.1.249",ServerSocket(0).use {it.localPort},512))["config"] as Instance;var ticket=""
+        val manager=ServerManager();val i=manager.create(CreateRequest("remote-install","21.1.249",freePort(),512))["config"] as Instance;var ticket=""
         manager.attachRemoteController(object:RemoteController {
             override fun start(instance:Instance){}
             override fun stop(instance:Instance){}

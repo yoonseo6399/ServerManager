@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.UUID
@@ -61,7 +60,7 @@ class DirectRelayIpGuardTest {
         val packet=ByteArrayOutputStream();varint(packet,body.size());body.writeTo(packet);packet.write(tail);return packet.toByteArray()
     }
     private class EchoGame:AutoCloseable {
-        val server=ServerSocket(0)
+        val server=localServer()
         init {Thread.ofVirtual().start {while(!server.isClosed){val s=runCatching {server.accept()}.getOrNull() ?: break
             Thread.ofVirtual().start {runCatching {val b=ByteArray(4096);val i=s.getInputStream();val o=s.getOutputStream();while(true){val n=i.read(b);if(n<0)break;o.write(b,0,n);o.flush()}}}}}}
         override fun close(){server.close()}
