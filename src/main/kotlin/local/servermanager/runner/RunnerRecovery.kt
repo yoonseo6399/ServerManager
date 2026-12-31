@@ -8,7 +8,9 @@ import kotlin.io.path.*
 /** Fixed local supervisor vocabulary. Never expose an OS error, command, path or identity on the wire. */
 data class RunnerRecovery(
     val version:String, val phase:String, val reason:String, val attempts:Int,
-    val knownGood:String?, val blockedVersion:String?, val block:String?, val supported:Boolean,val rejection:String?=null
+    val knownGood:String?, val blockedVersion:String?, val block:String?, val supported:Boolean,val rejection:String?=null,
+    /** [blockedVersion] can no longer be installed over the running version: the record is history and holds no update back. */
+    val superseded:Boolean=false
 ) {
     fun validated():RunnerRecovery {
         listOfNotNull(version,knownGood,blockedVersion).forEach {SignedUpdates.compare(it,"0.0.0")}
@@ -21,6 +23,15 @@ data class RunnerRecovery(
         return this
     }
     fun retryable(target:String)=supported && blockedVersion==target && block in retryableHolds
+    /**
+     * A failure record names one exact version and stays on disk after a later version took over. It only holds something back while that
+     * version could still be chosen: a newer one, or a stable one to go back to.
+     */
+    fun comparedWith(running:String):RunnerRecovery {
+        val blocked=blockedVersion ?: return copy(superseded=false)
+        val order=runCatching {SignedUpdates.compare(blocked,running)}.getOrDefault(1)
+        return copy(superseded=order==0 || order<0 && !UpdateRollback.stableTarget(blocked))
+    }
     companion object {
         private val retryableHolds=setOf("LEGACY","DEFERRED","HANDOFF_IO","HOST_UNAVAILABLE","EARLY_EXIT")
         private val holds=retryableHolds+"REJECTED"
@@ -41,7 +52,7 @@ data class RunnerRecovery(
             val blocked=text(updates.resolve("blocked.txt")) ?: text(home.resolve("failed-update-version.txt"))
             val reason=blocked?.let {hold(home,it)}
             RunnerRecovery(row[0],row[1],row[2],row[3].toInt(),text(updates.resolve("known-good.txt")),
-                blocked,reason,supported,if(reason=="REJECTED")text(updates.resolve("rejected-$blocked.txt")) else null).validated()
+                blocked,reason,supported,if(reason=="REJECTED")text(updates.resolve("rejected-$blocked.txt")) else null).validated().comparedWith(current)
         }.getOrElse {RunnerRecovery(current,"UNKNOWN","INVALID_RECORD",0,null,null,null,false)}
     }
 }

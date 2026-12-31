@@ -176,4 +176,14 @@ class RunnerUpdateTest {
             row.copy(block="arbitrary"),row.copy(rejection="arbitrary"),row.copy(blockedVersion="https://invalid")))
             assertFails {RunnerUpdateStatus(recovery=bad).validated()}
     }
+    @Test fun failureRecordOnlyMattersWhileItsVersionCanStillBeChosen() {
+        fun superseded(blocked:String?,running:String)=RunnerRecovery(running,"UNKNOWN","NO_RECORD",0,null,blocked,blocked?.let {"LEGACY"},false).comparedWith(running).superseded
+        assertFalse(superseded("0.7.0-beta.59","0.7.0-beta.54"),"a newer version is really held back")
+        assertTrue(superseded("0.7.0-beta.59","0.7.0-beta.67"));assertTrue(superseded("0.7.0-beta.59","0.7.0-beta.59"),"it runs, so nothing is held")
+        assertFalse(superseded("0.6.2","0.7.0-beta.67"),"a stable version can still be chosen to go back to")
+        assertTrue(superseded("0.5.9","0.7.0-beta.67"),"stable versions before 0.6.0 cannot")
+        assertFalse(superseded(null,"0.7.0-beta.67"));assertFalse(superseded("0.7.0-beta.59","unknown"),"an unreadable version decides nothing")
+        val claimed=RunnerRecovery("0.7.0-beta.54","UNKNOWN","NO_RECORD",0,null,"0.7.0-beta.59","LEGACY",false,superseded=true)
+        assertFalse(claimed.comparedWith("0.7.0-beta.54").superseded,"never taken from the runner's own word")
+    }
 }

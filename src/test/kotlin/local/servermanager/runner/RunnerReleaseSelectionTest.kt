@@ -71,6 +71,23 @@ class RunnerReleaseSelectionTest {
         assertEquals(to,failed.readText(),"only a successful trial can retire the legacy hold")
         assertEquals(1,calls.count {it.path.endsWith(".jar")})
     }
+    @Test fun overtakenFailureRecordHoldsNothingBack() {
+        val old="0.7.0-beta.59";val running="0.7.0-beta.67";val next="0.7.0-beta.68"
+        val failed=home.resolve("failed-update-version.txt");failed.writeText(old)
+        fun RunnerUpdater.hold()=status().recovery!!.let {listOf(it.blockedVersion,it.block,it.superseded)}
+        // As reported by a computer with the previous installer: the newest release runs and the record of the failed one is still there.
+        val (current,_)=fixture(running,running)
+        current.check();assertEquals("CURRENT",current.status().phase);assertEquals(listOf(old,"LEGACY",true),current.hold())
+        val (updater,_)=fixture(running,next)
+        updater.check();assertEquals("READY",updater.status().phase);assertTrue(updater.pending());assertEquals(listOf(old,"LEGACY",true),updater.hold())
+        assertEquals(next,home.resolve("updates/pending.txt").readText());assertEquals(old,failed.readText(),"the evidence stays")
+        home.resolve("updates/pending.txt").deleteExisting()
+        updater.install(next,true);assertTrue(updater.pending(),"also when somebody picks the newer release")
+        // The same record still holds that version back on a computer that runs an earlier one.
+        home.resolve("updates/pending.txt").deleteExisting()
+        val (behind,_)=fixture("0.7.0-beta.54",old)
+        behind.check();assertFalse(behind.pending());assertEquals("FAILED",behind.status().phase);assertEquals(listOf(old,"LEGACY",false),behind.hold())
+    }
     @Test fun retryNeverRepairsOrOverridesChangedPackage() {
         val to="0.7.0-beta.59";val (service,calls)=fixture("0.7.0-beta.54",to,recovery=true)
         val updates=home.resolve("updates")

@@ -5,7 +5,7 @@ import {memo,useEffect,useState} from 'react';
 import {api,ApiError} from './http';
 import {useAuth} from './Auth';
 
-type Recovery={rejection?:string|null;version:string;phase:string;reason:string;attempts:number;knownGood:string|null;blockedVersion:string|null;block:string|null;supported:boolean};
+type Recovery={superseded?:boolean;rejection?:string|null;version:string;phase:string;reason:string;attempts:number;knownGood:string|null;blockedVersion:string|null;block:string|null;supported:boolean};
 const recoveryLabels:Record<string,string>={
  START:'시작 확인 중',READY:'시작 확인',RECOVERED:'재시도 후 시작 확인',RETRY:'같은 버전 재시도 중',RETRY_LIMIT:'반복 실패 · 5분마다 다시 시도',
  HOST_UNAVAILABLE:'상주 게임 서비스 연결 대기',READY_TIMEOUT:'준비 신호 지연 · 실행 중인 프로세스 유지',EARLY_EXIT:'시작 확인 전 종료',
@@ -15,8 +15,8 @@ const recoveryLabels:Record<string,string>={
 };
 function RecoveryStatus({value:r}:{value:Recovery}){
  return <div><p>실행기 감독 · {r.version} · {recoveryLabels[r.reason]} · 연속 실패 {r.attempts}/3 · 시작 확인 버전 {r.knownGood||'미확인'}</p>
- {r.blockedVersion&&r.block&&<p>적용 보류 · {r.blockedVersion} · {recoveryLabels[r.block]}{r.rejection&&' · '+r.rejection}</p>}
- {!r.supported&&<p>복구 기능을 사용하려면 실행기 설치판을 교체하세요.</p>}</div>;
+ {r.blockedVersion&&r.block&&<p>{r.superseded?'지난 기록':'적용 보류'} · {r.blockedVersion} · {recoveryLabels[r.block]}{r.rejection&&' · '+r.rejection}{r.superseded&&' · 지금은 업데이트를 막지 않습니다'}</p>}
+ {!r.supported&&<p>이 설치판도 자동 업데이트를 받습니다. 다만 시작에 한 번 실패한 버전은 새 실행기 설치판을 적용해야 다시 시도할 수 있습니다.</p>}</div>;
 }
 type Runner={restartSupported?:boolean;restart?:{stage:string;message:string};id:string;name:string;platform:string;registeredBy:string;registeredByName?:string;canGrant?:boolean;createdAt:string;version:string;enabled:boolean;allowedInstanceIds:string[];online:boolean;lastSeen:string|null;remoteUpdateSupported?:boolean;releaseSelectionSupported?:boolean;rollbackSupported?:boolean;update?:{phase:string;latest:string|null;downloadedBytes:number;totalBytes:number;recovery?:Recovery|null}|null};
 const updateLabels:Record<string,string>={IDLE:'확인 전',REQUESTED:'요청 전달 중',CHECKING:'새 버전 확인 중',VERIFYING:'게시자 서명·파일 무결성 검증 중',DOWNLOADING:'서명 업데이트 다운로드 중',READY:'다운로드·서명 검증 완료',WAITING:'서버 정상 종료 또는 전송 완료 대기',PAUSING:'받은 파일을 보존하고 전송 중지 중',RESTARTING:'실행기 재시작·재연결 중',CURRENT:'최신 버전',FAILED:'업데이트 실패 · 네트워크, 서명 또는 실행기 로그를 확인하세요',UNSUPPORTED:'자동 업데이트 설치판이 필요합니다'};

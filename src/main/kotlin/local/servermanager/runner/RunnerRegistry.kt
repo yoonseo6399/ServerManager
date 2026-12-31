@@ -119,7 +119,7 @@ class RunnerRegistry(private val manager:ServerManager,private val auth:AuthStor
     @Synchronized fun views(userId:String):List<RunnerView> {
         val user=auth.account(userId) ?: return emptyList()
         return devices.values.filter { user.managesAllServers() || it.registeredBy==userId || it.allowedInstanceIds.any { id -> user.permissions[id]=="ADMIN" } }
-            .map { RunnerView(it.id,it.name,it.platform,it.registeredBy,it.createdAt,it.version,it.enabled,it.allowedInstanceIds,online(it.id),heartbeat[it.id]?.let { ms->Instant.ofEpochMilli(ms).toString() },updates[it.id],remoteUpdateSupported(it.id),auth.account(it.registeredBy)?.displayName ?: "삭제된 계정",(it.registeredBy==userId || user.managesAllServers()),tcpRelaySupported(it.id),releaseSelectionSupported(it.id),rollbackSupported(it.id)) }
+            .map { RunnerView(it.id,it.name,it.platform,it.registeredBy,it.createdAt,it.version,it.enabled,it.allowedInstanceIds,online(it.id),heartbeat[it.id]?.let { ms->Instant.ofEpochMilli(ms).toString() },updates[it.id]?.let {u->u.copy(recovery=u.recovery?.comparedWith(it.version))},remoteUpdateSupported(it.id),auth.account(it.registeredBy)?.displayName ?: "삭제된 계정",(it.registeredBy==userId || user.managesAllServers()),tcpRelaySupported(it.id),releaseSelectionSupported(it.id),rollbackSupported(it.id)) }
     }
     @Synchronized fun connected(id:String){updates.remove(id);releaseSelection.remove(id);rollbacks.remove(id)}
     @Synchronized fun registrant(id:String)=devices[id]?.registeredBy

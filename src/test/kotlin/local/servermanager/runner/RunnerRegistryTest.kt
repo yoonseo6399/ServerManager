@@ -70,4 +70,22 @@ class RunnerRegistryTest {
             assertNull(registry.active(runner.id))
         }
     }
+    @Test fun `a runner without the new field is still shown with an overtaken failure record marked as history`() {
+        AuthStore(temp.resolve("security")).use { auth ->
+            val owner=auth.accounts().first {it.owner}
+            val manager=mock(ServerManager::class.java);`when`(manager.root).thenReturn(temp);`when`(manager.list()).thenReturn(emptyList())
+            val registry=RunnerRegistry(manager,auth)
+            val publicKey=Base64.getUrlEncoder().withoutPadding().encodeToString(KeyPairGenerator.getInstance("Ed25519").generateKeyPair().public.encoded)
+            val runner=registry.pair(RunnerPairRequest(registry.enroll(owner.id,"Laptop"),publicKey,"WINDOWS","0.7.0-beta.54"))
+            // The message of beta.67, which does not know the field.
+            val sent="""{"phase":"CURRENT","latest":"0.7.0-beta.67","downloadedBytes":0,"totalBytes":0,"recovery":{"version":"0.7.0-beta.67","phase":"UNKNOWN","reason":"NO_RECORD","attempts":0,"knownGood":null,"blockedVersion":"0.7.0-beta.59","block":"LEGACY","supported":false,"rejection":null}}"""
+            val status=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readValue(sent,RunnerUpdateStatus::class.java)
+            fun shown()=registry.views(owner.id).single().update!!.recovery!!
+            registry.seen(runner.id,"0.7.0-beta.67");registry.updateStatus(runner.id,status)
+            assertTrue(shown().superseded);assertEquals("0.7.0-beta.59" to "LEGACY",shown().blockedVersion to shown().block)
+            registry.seen(runner.id,"0.7.0-beta.54");registry.updateStatus(runner.id,status);assertFalse(shown().superseded)
+            registry.seen(runner.id,"dev");registry.updateStatus(runner.id,status);assertFalse(shown().superseded,"one odd version must not hide the list")
+            registry.updateStatus(runner.id,RunnerUpdateStatus("CURRENT","0.7.0-beta.67"));assertNull(registry.views(owner.id).single().update!!.recovery)
+        }
+    }
 }
