@@ -2,10 +2,31 @@ package local.servermanager
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import java.nio.channels.FileChannel
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.io.path.*
+
+/**
+ * The app installs the runtime from one process and locks inside it. Test classes run in several processes that share one installation,
+ * so the first two of them must not install it at the same time. The installation itself is the app's own code.
+ */
+internal object SharedPiRuntime:PiRuntime(Path.of("build/pi-functional-runtime").toAbsolutePath()) {
+    private val turn=ReentrantLock()
+    override fun ensure(active:()->Unit,status:(String)->Unit):Installation {
+        turn.lockInterruptibly()
+        try {
+            val directory=Path.of("build/pi-functional-runtime").toAbsolutePath().createDirectories()
+            FileChannel.open(directory.resolve("tests.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE).use {channel->
+                while(channel.tryLock()==null) {active();Thread.sleep(50)}
+                return super.ensure(active,status)
+            }
+        } finally {turn.unlock()}
+    }
+}
 
 /** Real pinned SDK/stock tools. Only the inference transport is deterministic. No legacy actor adapter. */
 internal class PiTestFixture(temp:Path,explicit:Boolean=true,val tier:String=AgentAccess.OWNER,clock:()->Instant={Instant.now()},approvalSeconds:Long=900):AutoCloseable {
@@ -40,7 +61,7 @@ internal class PiTestFixture(temp:Path,explicit:Boolean=true,val tier:String=Age
     override fun close()=engine.close()
     companion object {
         private val json=jacksonObjectMapper()
-        val runtime=PiRuntime(Path.of("build/pi-functional-runtime").toAbsolutePath())
+        val runtime:PiRuntime=SharedPiRuntime
         const val ALLOW="""{"action":"ALLOW","risk":"LOW","projectScope":"INSIDE","reason":"요청된 시험 작업"}"""
         fun call(name:String,args:Any)=json.valueToTree<JsonNode>(mapOf("role" to "assistant","content" to "","tool_calls" to listOf(mapOf("id" to java.util.UUID.randomUUID().toString(),"type" to "function","function" to mapOf("name" to name,"arguments" to json.writeValueAsString(args))))))
         fun answer(text:String)=json.valueToTree<JsonNode>(mapOf("role" to "assistant","content" to text,"tool_calls" to emptyList<Any>()))

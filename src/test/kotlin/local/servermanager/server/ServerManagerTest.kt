@@ -13,7 +13,8 @@ class ServerManagerTest {
         val result=manager.create(CreateRequest("test", "21.1.219",port,512))
         return (result["config"] as Instance).id.also { created.add(it) }
     }
-    @AfterEach fun cleanup() { manager.shutdown(); created.forEach { manager.root.resolve(it).toFile().deleteRecursively() } }
+    // deleteTree() and not File.deleteRecursively(): one test links to the data folder, and following that link removed the servers of every test running next to it.
+    @AfterEach fun cleanup() { manager.shutdown(); created.forEach { manager.root.resolve(it).deleteTree() } }
     @Test fun `file lifecycle preserves backup and detects edit conflicts`() {
         val id=instance()
         manager.mkdir(id,"config")

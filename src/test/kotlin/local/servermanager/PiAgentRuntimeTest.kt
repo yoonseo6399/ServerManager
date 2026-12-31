@@ -14,7 +14,7 @@ import kotlin.test.*
 class PiAgentRuntimeTest {
     @TempDir lateinit var temp:Path
     private val mapper=jacksonObjectMapper()
-    companion object {val shared=PiRuntime(Path.of("build/pi-functional-runtime").toAbsolutePath())}
+    companion object {val shared:PiRuntime=SharedPiRuntime}
     private fun setup(tier:String=AgentAccess.OWNER):Triple<ProjectAgentStore,ProjectAgentEngine,ProjectAgentLimits> {
         val profile=temp.resolve("profile").also {it.createDirectories()};val home=temp.resolve("project").also {it.createDirectories()}
         val store=ProjectAgentStore(profile);store.addChannel(ProjectAgentChannel("guild","channel","user",null,home.toString(),contextLimit=7000,executionWindow=16384,outputTokens=2048))
