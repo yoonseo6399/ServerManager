@@ -1,4 +1,4 @@
-상태: 소스 완료, 컴파일·시험 전, 미게시 (기준 `460222a`, beta.67 다음 후보)
+상태: 컴파일과 관련 시험 통과, 전체·브라우저 시험 전, 미게시 (기준 `460222a`, beta.67 다음 후보)
 # mrpack 병합 업데이트가 같은 모드의 예전 JAR을 남기는 문제
 
 ## 결함
@@ -44,7 +44,7 @@
 | `ModIdentityRealJarTest` | `SM_REAL_MOD_JARS`로 폴더를 정할 때만. 실제 JAR을 JDK의 ZIP 읽기와 비교 |
 | `PackUpdateProbeTest` | `PACK_PROBE_OUT`을 정할 때만. 판정 없이 동작을 기록 |
 
-옮긴 뒤에는 컴파일도 시험도 하지 않았다. beta.56에서 작업할 때는 관련 시험 124개 중 122개가 통과하고 2개를 건너뛰었지만, 위 규칙의 대부분과 새 시험은 그 뒤에 더한 것이다.
+2027-01-01 결과: `PackMergeUpdateTest` 22개, `PackUpdatesTest` 6개, `PackUpdateApiAccessTest` 1개가 통과했다. 안전장치 다섯 개(이름 충돌 거절, 전부 채워졌는지 확인, 꺼 둔 모드 제외, 되돌린 파일 비교, 시작 차단)를 사본에서 빼고 돌리면 각각 실패한다. `ModIdentityRealJarTest`는 폴더를 정하지 않아 건너뛰었고, 브라우저 시험은 아직 돌리지 않았다.
 
 ## 남은 위험
 
