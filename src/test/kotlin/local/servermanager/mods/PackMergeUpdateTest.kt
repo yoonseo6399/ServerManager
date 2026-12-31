@@ -164,6 +164,26 @@ class PackMergeUpdateTest {
         h.updates.apply(h.id,PackUpdateRequest(ready.token,"replace"));h.waitFor("COMPLETE")
         assertEquals(listOf("core-2.jar","servermanager-sable-bridge-1.0.0.jar"),mods(h));intact(h,protected)
     }
+    @Test fun `an existing file whose name differs only in case is never overwritten without a backup`() = harness {h,protected->
+        h.base.resolve("mods/Library.jar").writeBytes("unreadable".toByteArray())
+        h.updates.preview(h.id,archive(h,"mods/library.jar" to SamplePack.jar("library")).inputStream());val ready=h.waitFor("READY");val before=files(h).mapValues {it.value.readBytes()}
+        val refused=assertFailsWith<PackStepException>{h.updates.apply(h.id,PackUpdateRequest(ready.token,"merge"))}
+        assertEquals("NAME_COLLISION",refused.code);assertContains(refused.message!!,"mods/Library.jar");assertContains(refused.message!!,"mods/library.jar")
+        assertEquals("READY",h.updates.status(h.id)!!.phase);assertFalse(marker(h).exists());assertFalse(edits(h).exists())
+        assertEquals(before.keys,files(h).keys);before.forEach {(p,b)->assertContentEquals(b,h.base.resolve(p).readBytes(),p)}
+        // Replacing removes the old file first, so it is in the backup.
+        h.updates.apply(h.id,PackUpdateRequest(ready.token,"replace"));val done=h.waitFor("COMPLETE")
+        assertEquals("unreadable",h.manager.root.resolve(done.backup!!).resolve("mods/Library.jar").readText());assertContentEquals(SamplePack.jar("library"),h.base.resolve("mods/library.jar").readBytes())
+        assertEquals(listOf("library.jar","servermanager-sable-bridge-1.0.0.jar"),mods(h));intact(h,protected)
+        // Folders count as part of the name, config files are treated alike, and an exact match is an ordinary overwrite.
+        assertEquals(listOf("config/Lib/a.toml" to "config/lib/A.toml"),PackUpdatePaths.nameCollisions(setOf("config/Lib/a.toml","mods/x.jar"),setOf("config/lib/A.toml","mods/x.jar"),emptySet()))
+        assertFalse(PackUpdatePaths.allowed("mods/ServerManager-Sable-Bridge-9.jar"),"the managed bridge is never replaced under another spelling")
+    }
+    @Test fun `a mods folder of another spelling is reported instead of being read as empty`() = harness {h,_->
+        val moved=h.base.resolve("moved");Files.move(h.base.resolve("mods"),moved);Files.move(moved,h.base.resolve("Mods"));val before=h.base.resolve("Mods").listDirectoryEntries().map {it.name}.sorted()
+        h.updates.preview(h.id,pack(h).inputStream());val failed=h.waitFor("FAILED")
+        assertEquals("NAME_COLLISION",failed.error!!.code);assertEquals("Mods",failed.error.file);assertEquals(before,h.base.resolve("Mods").listDirectoryEntries().map {it.name}.sorted())
+    }
     @Test fun `a bundle is replaced by the files that together provide its IDs`() = harness {h,protected->
         h.base.resolve("mods/bundle-1.jar").writeBytes(SamplePack.bundle("bundle_core","bundle_extra"))
         h.updates.preview(h.id,archive(h,"mods/core-2.jar" to SamplePack.jar("bundle_core",version="2"),"mods/extra-2.jar" to SamplePack.jar("bundle_extra",version="2")).inputStream());val ready=h.waitFor("READY")

@@ -35,7 +35,15 @@ data class PackUpdateStatus(val token:String,val phase:String,val message:String
 object PackUpdatePaths {
     fun mod(path:String)=path.startsWith("mods/") && path.removePrefix("mods/").let { '/' !in it && (it.endsWith(".jar",true) || it.endsWith(".jar.disabled",true)) }
     fun enabledMod(path:String)=mod(path) && path.endsWith(".jar",true)
-    fun allowed(path:String):Boolean {PackFormat.relative(path);return (mod(path) && !path.startsWith("mods/servermanager-sable-bridge-")) || path.startsWith("config/")}
+    fun allowed(path:String):Boolean {PackFormat.relative(path);return (mod(path) && !path.startsWith("mods/servermanager-sable-bridge-",true)) || path.startsWith("config/")}
+    /** Windows and macOS usually treat paths as one file whatever the case or the Unicode form of the name. */
+    private fun nameKey(path:String)=java.text.Normalizer.normalize(path,java.text.Normalizer.Form.NFC).uppercase().lowercase()
+    fun sameFile(a:String,b:String)=nameKey(a)==nameKey(b)
+    /** Existing file to pack file: writing the pack file could replace an existing file of another spelling, which would then be missing from the backup. */
+    fun nameCollisions(existing:Set<String>,writes:Set<String>,removes:Set<String>):List<Pair<String,String>> {
+        val kept=(existing-removes).groupBy(::nameKey)
+        return writes.sorted().flatMap {path->kept[nameKey(path)].orEmpty().filter {it!=path}.map {it to path}}
+    }
     /** The mod files this request installs. Merge never turns a mod on again that is disabled on the server. */
     private fun installs(plan:PackUpdatePlan,req:PackUpdateRequest)=plan.incomingMods.filterNot {(req.excludeClientOnly && it in plan.excludedClientMods) || (req.mode=="merge" && it in plan.heldBackMods)}.toSet()
     /** An existing enabled file that shares mod IDs with files this request installs. Only when nothing is [missing] may it be replaced. */
@@ -132,7 +140,7 @@ internal object PackUpdateTransaction {
                 // Re-check immediately before each mutation, including a newly created conflicting file.
                 val now=runCatching {workspace.revision(path)}
                 if(path in expected){if(now.getOrNull()!=expected[path])throw PackStepException("FILE_CHANGED","APPLY","파일이 변경되었습니다: $path",file=path)}
-                else if(workspace.list(path.substringBeforeLast('/')).any {it.path==path})throw PackStepException("FILE_CHANGED","APPLY","새 파일이 생겼습니다: $path",file=path)
+                else if(workspace.list(path.substringBeforeLast('/')).any {PackUpdatePaths.sameFile(it.path,path)})throw PackStepException("FILE_CHANGED","APPLY","새 파일이 생겼습니다: $path",file=path)
                 touched+=path
                 if(path in writes)workspace.write(path,stage.resolve(path)) else workspace.delete(path)
                 progress(index+1,affected.size)
@@ -205,6 +213,10 @@ class PackUpdates(private val manager:ServerManager,private val importer:MrpackI
                 else if(PackUpdatePaths.allowed(entry.path)) {require(result.size<10000) {"mods·config 파일이 10,000개를 넘습니다"};result[entry.path]=workspace.revision(entry.path)}
             }
         }
+        val top=workspace.list("").filter {it.directory}.map {it.path}
+        for(name in listOf("mods","config"))top.firstOrNull {it!=name && it.equals(name,true)}?.takeIf {name !in top}?.let {
+            throw PackStepException("NAME_COLLISION","SCAN","서버의 $it 폴더 이름이 $name 와 대소문자만 다릅니다. 안의 파일을 확인할 수 없어 진행하지 않았습니다.",file=it,hint="폴더 이름을 $name 로 바꾼 뒤 mrpack을 다시 업로드하세요.")
+        }
         visit("mods");visit("config");return result
     }
     private fun stateLabel(state:String)=mapOf("NEW" to "설치 필요","STOPPED" to "정지됨","STARTING" to "시작 중","RUNNING" to "실행 중","STOPPING" to "종료 중","FAILED" to "오류","INSTALLING" to "설치 중","IMPORTING" to "가져오는 중","IMPORT_FAILED" to "가져오기 실패","TRANSFERRING" to "파일 전송 중","SYNCING" to "파일 인계 중","SYNC_FAILED" to "인계 재시도 대기","UNKNOWN" to "연결 확인 중")[state]?.let {"$it · $state"} ?: state
@@ -237,6 +249,11 @@ class PackUpdates(private val manager:ServerManager,private val importer:MrpackI
         val partial=PackUpdatePaths.overlaps(plan,req).filter {it.missing.isNotEmpty()}.ifEmpty {return null}
         return PackUpdateError("MOD_ID_CONFLICT","PRECHECK",PackDiagnostics.title("MOD_ID_CONFLICT"),PackDiagnostics.sanitize(partial.take(2).joinToString(" ") {it.describe()}+if(partial.size>2)" 외 ${partial.size-2}개" else ""),partial.first().existing,
             "팩 모드 목록으로 교체하거나, 기존 파일을 직접 정리한 뒤 mrpack을 다시 업로드하세요.",correlationId=correlationId)
+    }
+    private fun nameCollision(existing:Set<String>,writes:Set<String>,removes:Set<String>,correlationId:String):PackUpdateError? {
+        val found=PackUpdatePaths.nameCollisions(existing,writes,removes).ifEmpty {return null}
+        return PackUpdateError("NAME_COLLISION","PRECHECK",PackDiagnostics.title("NAME_COLLISION"),PackDiagnostics.sanitize("기존 파일과 팩 파일의 이름이 대소문자만 다릅니다: ${found.take(3).joinToString {(old,new)->"$old ↔ $new"}}${if(found.size>3)" 외 ${found.size-3}개" else ""}. 기존 파일이 백업 없이 덮어써질 수 있어 적용하지 않았습니다."),found.first().first,
+            "기존 파일의 이름을 팩과 똑같이 바꾸거나 다른 곳으로 옮긴 뒤 mrpack을 다시 업로드하세요.",correlationId=correlationId)
     }
     /** Intentional restriction: an existing server is only updated with a pack of the same Minecraft version and loader type. */
     private fun compatibility(instance:Instance,plan:PackPlan) {
@@ -325,7 +342,7 @@ class PackUpdates(private val manager:ServerManager,private val importer:MrpackI
         if(writes.isEmpty() && removes.isEmpty())throw PackStepException("NOTHING_TO_CHANGE","PRECHECK","변경할 파일이 없습니다")
         val correlation=job.status.correlationId ?: PackDiagnostics.correlation(req.token)
         // Refuse before any change and keep the READY preview, so the user can fix the state and retry without re-uploading.
-        (blocker(id,correlation) ?: partialOverlap(plan,req,correlation))?.let {error->
+        (blocker(id,correlation) ?: partialOverlap(plan,req,correlation) ?: nameCollision(job.expected.keys,writes,removes,correlation))?.let {error->
             prepared[id]=job.copy(status=job.status.copy(error=error,message="${error.title}: ${error.detail}",updatedAt=now()))
             throw PackStepException(error.code,"PRECHECK",error.detail,file=error.file,hint=error.hint)
         }

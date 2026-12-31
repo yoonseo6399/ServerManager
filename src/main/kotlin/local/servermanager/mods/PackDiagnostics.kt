@@ -30,6 +30,7 @@ object PackDiagnostics {
         "FILE_CHANGED" to "미리보기 이후 서버 파일이 바뀌었습니다","PERMISSION_DENIED" to "파일 권한이 없습니다","FILE_MISSING" to "파일을 찾을 수 없습니다",
         "DISK_FULL" to "저장 공간이 부족합니다","RUNNER_TIMEOUT" to "실행기 응답 지연","RUNNER_UNAVAILABLE" to "실행기 연결 없음","RUNNER_CHANGED" to "실행기가 변경되었습니다",
         "ROLLBACK_FAILED" to "복구 실패 · 서버 시작 차단","APPLY_FAILED_RESTORED" to "적용 실패 · 원본으로 복구됨","NOTHING_TO_CHANGE" to "변경할 파일이 없습니다",
+        "NAME_COLLISION" to "이름의 대소문자만 다른 파일이 있습니다",
         "MOD_ID_CONFLICT" to "모드 ID가 일부만 겹치는 파일이 있습니다",
         "PREVIEW_EXPIRED" to "미리보기를 다시 확인하세요","UNKNOWN" to "업데이트를 완료하지 못했습니다",
     )
