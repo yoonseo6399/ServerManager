@@ -991,10 +991,25 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             atomicText(instanceRoot(id).resolve("install-result.json"),mapper.writeValueAsString(result));send(result)
         }finally{if(reserved)preparing.remove(id)}}}catch(e:Exception){if(e is RetryTransfer && instanceRoot(id).resolve("install-sync.pending").exists()){send(RunnerMessage("import-progress",id,token=ticket,detail=mapper.writeValueAsString(FolderImportProgress("RETRYING",message="설치는 완료됐습니다. 연결 복구 후 변경 파일 인계를 재개합니다"))));return};val result=RunnerMessage("install-result",id,"ERROR",token=ticket,detail=e.message?.take(500) ?: "실행기 설치 실패");atomicText(instanceRoot(id).resolve("install-result.json"),mapper.writeValueAsString(result));send(result)}
     }
+    internal var hostReplaceWaitMillis=60_000L
+    /**
+     * An idle resident host is exchanged in about a second. A start that arrives in that moment waits for it instead of failing.
+     * The server counts as prepared from the moment the wait ends, which keeps the next exchange away until it runs.
+     */
+    private fun admitStart(id:String) {
+        val since=System.nanoTime();var told=false
+        while(true) {
+            synchronized(lifecycle) {if(updatePauseRequested || !hostReplacing){updateCheckpoint();preparing.add(id);return}}
+            if(!told){told=true;send(RunnerMessage("log",id,"system",version(),"상주 서비스를 교체하고 있습니다. 끝나는 대로 서버를 시작합니다"))}
+            if(System.nanoTime()-since>=TimeUnit.MILLISECONDS.toNanos(hostReplaceWaitMillis))
+                error("상주 서비스 교체가 ${hostReplaceWaitMillis/1000}초 안에 끝나지 않아 서버를 시작하지 않았습니다. 서버 파일은 바뀌지 않았습니다. 잠시 후 다시 시작하세요")
+            Thread.sleep(50)
+        }
+    }
     private fun beginStart(id:String,rawConfig:String)=synchronized(operationLocks.computeIfAbsent(id){Any()}) {
         var spawned=false
         try {
-            synchronized(lifecycle){updateCheckpoint();preparing.add(id)}
+            admitStart(id)
             val instance=mapper.readValue<Instance>(rawConfig)
             require(instance.id==id && instance.runnerId==identity.id)
             val active=processes[id]?.takeIf {it.isAlive}
