@@ -24,7 +24,7 @@ class HostReconnectTest {
         pids.forEach {pid->ProcessHandle.of(pid).ifPresent {it.destroyForcibly()}}
     }
     private fun <T:AutoCloseable> T.track():T{closeables.add(this);return this}
-    private fun command(dir:Path,mode:String)=listOf(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",dir.toString(),mode)
+    private fun command(dir:Path,mode:String)=listOf(JavaRuntimes.own(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",dir.toString(),mode)
     private fun await(message:String,timeout:Long=15000,condition:()->Boolean){val end=System.currentTimeMillis()+timeout;while(!condition()){assertTrue(System.currentTimeMillis()<end,message);Thread.sleep(20)}}
     private fun host(lease:Long=15000,ping:Long=5000):Pair<GameHostService,Path> {
         val home=Files.createTempDirectory("reconnect-home")

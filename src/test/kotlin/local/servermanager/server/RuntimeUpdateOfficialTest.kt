@@ -13,7 +13,7 @@ class RuntimeUpdateOfficialTest {
     @Test fun `official Minecraft upgrade through runner workspace preserves world and installs verified new runtime`() {
         assumeTrue(System.getenv("RUN_REAL_RUNTIME_UPDATE")=="true")
         val server=root.resolve("server").createDirectories();server.resolve("world").createDirectories();server.resolve("world/level.dat").writeText("isolated world sentinel - never started");server.resolve("server.jar").writeText("old runtime sentinel")
-        val instance=Instance("fixture","Fixture",loader="Vanilla",minecraft="1.21.1",loaderVersion="1.21.1",port=25565,memoryMb=1024,javaPath=System.getProperty("java.home")+"/bin/java",runnerId="fixture",fileSyncEnabled=false)
+        val instance=Instance("fixture","Fixture",loader="Vanilla",minecraft="1.21.1",loaderVersion="1.21.1",port=25565,memoryMb=1024,javaPath=JavaRuntimes.own(),runnerId="fixture",fileSyncEnabled=false)
         var writes=0;val workspace=RunnerWorkspace(server,root.resolve("history"),root,beforeMutation={writes++}){}
         val mapper=jacksonObjectMapper();val target=RuntimeUpdate.Target("1.21.2","1.21.2")
         val first=workspace.execute(WorkspaceRequest("RUNTIME_START",instance,data=mapper.writeValueAsString(target))) as RuntimeUpdate.Status

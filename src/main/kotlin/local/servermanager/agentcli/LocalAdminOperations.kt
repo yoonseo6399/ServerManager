@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 class LocalAdminOperations(private val manager:ServerManager,private val accounts:AuthStore,private val store:AgentCredentialStore,private val audit:AuditLog,
     private val logs:SystemLogs,private val runners:RunnerRegistry,private val relay:DirectRelayService,private val ssh:SupportSshGateway,
     private val transfers:RunnerTransferApi,private val network:GameNetwork,private val jobs:LocalAdminJobs) {
-    internal var javas=JavaRuntimes(Path.of(System.getProperty("java.home"),"bin","java"))
+    internal var javas=JavaRuntimes(Path.of(JavaRuntimes.own()))
     internal var lookupSeconds=15L
     private val lookups=Executors.newFixedThreadPool(4) {Thread(it,"local-admin-lookup").apply {isDaemon=true}}
     private val log=org.slf4j.LoggerFactory.getLogger(javaClass)

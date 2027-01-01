@@ -10,7 +10,7 @@ import kotlin.test.*
 
 class HostReadinessTest {
     private fun label(home:Path)="local.servermanager.game-host."+java.security.MessageDigest.getInstance("SHA-256").digest(home.toAbsolutePath().normalize().toString().toByteArray()).take(12).joinToString(""){"%02x".format(it)}
-    private fun javaBin()=Path.of(System.getProperty("java.home"),"bin","java").toString()
+    private fun javaBin()=JavaRuntimes.own()
     private fun waitFor(check:()->Boolean){val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(25);while(!check()){assertTrue(System.nanoTime()<end,"host did not become ready");Thread.sleep(50)}}
     @Test fun `authenticated idle replacement removes launchd keepalive before starting the new host`() {
         assumeTrue(System.getProperty("os.name").startsWith("Mac"))

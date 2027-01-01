@@ -40,7 +40,7 @@ class GameHostTest {
     private val processes=mutableListOf<Process>()
     @AfterEach fun cleanup() {closeables.reversed().forEach {runCatching {it.close()}};processes.forEach {runCatching {it.destroyForcibly()}}}
     private fun <T:AutoCloseable> T.track():T{closeables.add(this);return this}
-    private fun javaBin()=Path.of(System.getProperty("java.home"),"bin","java").toString()
+    private fun javaBin()=JavaRuntimes.own()
     private fun gameCommand(dir:Path,mode:String="")=listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",dir.toString())+(if(mode.isEmpty())emptyList() else listOf(mode))
     private fun host(home:Path=Files.createTempDirectory("gh-home"),version:String="0.5.2",protocol:Int=1,minCompatible:Int=1,leaseMillis:Long=15000,ping:Long=5000):Pair<GameHostService,Path> {
         val s=GameHostService(home,version,pingMillis=ping,leaseMillis=leaseMillis,protocol=protocol,minCompatible=minCompatible).track();assertTrue(s.start());return s to home
@@ -183,7 +183,7 @@ class HostLifecycleTest {
     private val closeables=mutableListOf<AutoCloseable>()
     private val processes=mutableListOf<Process>()
     @org.junit.jupiter.api.AfterEach fun cleanup(){closeables.reversed().forEach {runCatching {it.close()}};processes.forEach {runCatching {it.destroyForcibly()}}}
-    private fun javaBin()=Path.of(System.getProperty("java.home"),"bin","java").toString()
+    private fun javaBin()=JavaRuntimes.own()
     private fun gameCommand(dir:Path)=listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",dir.toString())
 
     @Test fun `preflight passes with no host with a compatible host and with an idle incompatible host`() {

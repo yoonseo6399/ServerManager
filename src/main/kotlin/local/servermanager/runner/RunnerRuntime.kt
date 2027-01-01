@@ -80,6 +80,9 @@ class JavaRuntimes(
     fun forInstall(catalog:LauncherCatalog,instance:Instance):JavaRuntime=select(catalog.requiredJava(instance.minecraft),instance.runnerJava)
 
     companion object {
+        /** The Java that runs this program. Windows calls the file java.exe and does not find it as `java`. */
+        fun own():String=Path.of(System.getProperty("java.home"),"bin",if(System.getProperty("os.name").startsWith("Windows"))"java.exe" else "java").toString()
+
         private fun canonical(path:Path):Path? = runCatching {path.toRealPath()}.getOrNull()?.takeIf {it.isRegularFile() && it.isExecutable()}
 
         private fun children(dir:Path):List<Path> = runCatching {Files.list(dir).use {s->s.toList()}}.getOrDefault(emptyList())

@@ -22,7 +22,7 @@ class PlaygroundOfficialReproTest {
   val before=Instance("playground-fixture","Playground isolated",loader="Fabric",minecraft="1.21.11",loaderVersion="0.19.3",port=25565,memoryMb=1024,
       javaPath="/manager/remote-path-not-valid",runnerId="fixture",fileSyncEnabled=false)
   val expected=System.getenv("PLAY_EXPECT") ?: error("Missing PLAY_EXPECT")
-  val bundled=Path.of(System.getProperty("java.home"),"bin","java")
+  val bundled=Path.of(JavaRuntimes.own())
   check(System.getProperty("java.specification.version")=="21")
   val java25=Path.of(System.getenv("PLAY_REAL_JAVA25") ?: error("Missing JRE25"))
   val runtimes=JavaRuntimes(bundled,false,{listOf(java25)})

@@ -26,7 +26,7 @@ class LocalServerExitTest {
     /** Launches the stand-in game instead of the command line the manager built. */
     private fun launcher(home:Path,name:String,mode:String="chatter"):LocalGameLauncher {
         val hosted=HostedGames(home,name,{false},retryMillis=5000).track()
-        val command=listOf(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString(),mode)
+        val command=listOf(JavaRuntimes.own(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString(),mode)
         return object:LocalGameLauncher by hosted {
             override fun launch(id:String,command:List<String>,dir:Path,env:Map<String,String>,port:Int?)=hosted.launch(id,launch,dir,System.getenv(),port)?.also {pids.add(it.pid())}
             private val launch=command

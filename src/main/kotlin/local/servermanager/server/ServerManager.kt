@@ -24,7 +24,7 @@ data class Instance(val id: String, var name: String, val loader: String = "NeoF
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) var runnerJava:String?=null,
     /** Extra JVM options, checked by [JvmArgs.validate] wherever the server is launched. Omitted when null for older runners. */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) var jvmArgs:List<String>?=null) {fun syncEnabled()=fileSyncEnabled!=false}
-data class CreateRequest(val name: String, val loaderVersion: String, val port: Int = 25565, val memoryMb: Int = 2048, val javaPath: String = System.getProperty("java.home") + "/bin/java", val loader:String="NeoForge",val minecraft:String="1.21.1",val runnerJava:String?=null,val jvmArgs:List<String>?=null)
+data class CreateRequest(val name: String, val loaderVersion: String, val port: Int = 25565, val memoryMb: Int = 2048, val javaPath: String = JavaRuntimes.own(), val loader:String="NeoForge",val minecraft:String="1.21.1",val runnerJava:String?=null,val jvmArgs:List<String>?=null)
 data class Event(val seq: Long, val time: String, val kind: String, val text: String)
 data class FileEntry(val name: String, val path: String, val directory: Boolean, val size: Long)
 /** [source] LOCAL = the manager's machine, RUNNER = reported by the runner that will run the server, UNKNOWN = runner not reported yet. */

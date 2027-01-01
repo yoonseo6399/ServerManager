@@ -75,7 +75,7 @@ class AutoRestartTest {
     }
     @Test fun `actual local process emits ready once then records crash report and separates manual stop`() {
         val manager=ServerManager()
-        val javaBin=Path.of(System.getProperty("java.home"),"bin/java")
+        val javaBin=Path.of(JavaRuntimes.own())
         val i=manager.create(CreateRequest("process exit regression","1.21.1",freePort(),512,javaBin.toString(),"Vanilla","1.21.1"))["config"] as Instance
         val signals=java.util.concurrent.CopyOnWriteArrayList<ServerSignal>();val sub=manager.onSignal {signals.add(it)}
         val source=temp.resolve("FakeMinecraft.java")

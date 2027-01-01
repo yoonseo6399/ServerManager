@@ -80,7 +80,7 @@ class RemoteRuntimeSettingsTest {
         assertNull(manager.instance(i.id).runnerJava)
         assertEquals("LOCAL",manager.capacityFor(i.id).source)
         val local=manager.instance(i.id)
-        assertFailsWith<IllegalArgumentException> {manager.update(i.id,request(local,runnerJava=java21,javaPath=System.getProperty("java.home")+"/bin/java"))}
+        assertFailsWith<IllegalArgumentException> {manager.update(i.id,request(local,runnerJava=java21,javaPath=JavaRuntimes.own()))}
     }
 }
 

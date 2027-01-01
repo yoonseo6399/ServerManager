@@ -9,7 +9,7 @@ import kotlin.io.path.*
 data class WorkspaceRequest(val op:String,val config:Instance,val path:String="",val to:String="",val offset:Long=0,val data:String?=null,val revision:String?=null,val uploadId:String?=null,@get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val mutationToken:String?=null)
 
 /** All paths are resolved against a locally granted folder, never a path supplied by the manager. */
-class RunnerWorkspace(private val base:Path,private val history:Path,private val logDirectory:Path=base.parent,private val beforeMutation:(String?)->Unit={},private val javaFor:(Instance,Int)->String={_,_->System.getProperty("java.home")+"/bin/java"},private val launcherDownloads:LauncherDownloads=LauncherDownloads(),private val catalogFetch:((String)->String)?=null,private val stopped:()->Unit) {
+class RunnerWorkspace(private val base:Path,private val history:Path,private val logDirectory:Path=base.parent,private val beforeMutation:(String?)->Unit={},private val javaFor:(Instance,Int)->String={_,_->JavaRuntimes.own()},private val launcherDownloads:LauncherDownloads=LauncherDownloads(),private val catalogFetch:((String)->String)?=null,private val stopped:()->Unit) {
     companion object {const val CHUNK=64*1024;const val MAX=256L*1024*1024;/** How long the manager waits for an answer. */ const val ANSWER_SECONDS=45L}
     private val mapper=jacksonObjectMapper()
     private val logSearch=LogSearch(logDirectory,base)

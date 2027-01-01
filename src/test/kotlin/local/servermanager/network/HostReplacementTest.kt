@@ -17,7 +17,7 @@ class HostReplacementTest {
     private val processes=mutableListOf<Process>()
     @AfterEach fun cleanup() {closeables.reversed().forEach {runCatching {it.close()}};processes.forEach {runCatching {it.destroyForcibly()}}}
     private fun <T:AutoCloseable> T.track():T{closeables.add(this);return this}
-    private fun javaBin()=Path.of(System.getProperty("java.home"),"bin","java").toString()
+    private fun javaBin()=JavaRuntimes.own()
     private fun gameCommand(dir:Path)=listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",dir.toString())
     private fun await(message:String,timeout:Long=10000,condition:()->Boolean){val end=System.currentTimeMillis()+timeout;while(!condition()){assertTrue(System.currentTimeMillis()<end,message);Thread.sleep(50)}}
     /** A real separate host JVM, because a replacement terminates the process named in endpoint.json. */

@@ -66,7 +66,7 @@ class JavaRuntimesTest {
         assertEquals(4,list.map {it.path}.toSet().size)
     }
     @Test fun `the real bundled Java of this test JVM is probed`() {
-        val home=Path.of(System.getProperty("java.home"),"bin","java")
+        val home=Path.of(JavaRuntimes.own())
         val found=JavaRuntimes.probeJava(home.toRealPath())
         assertNotNull(found);assertEquals(Runtime.version().feature(),found.major)
     }

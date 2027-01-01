@@ -19,7 +19,7 @@ class HostEndpointReuseTest {
     @AfterEach fun cleanup(){fixtures.forEach {it.destroy()}} // only processes this test started
     /** An unrelated live process standing in for the service that reused the host's PID. */
     private fun unrelated():ProcessHandle {
-        val p=ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-cp",System.getProperty("java.class.path"),"local.servermanager.IdleFixtureMain").start();fixtures.add(p)
+        val p=ProcessBuilder(JavaRuntimes.own(),"-cp",System.getProperty("java.class.path"),"local.servermanager.IdleFixtureMain").start();fixtures.add(p)
         val h=p.toHandle();val end=System.currentTimeMillis()+5000
         while(h.info().startInstant().isEmpty && System.currentTimeMillis()<end)Thread.sleep(20)
         return h

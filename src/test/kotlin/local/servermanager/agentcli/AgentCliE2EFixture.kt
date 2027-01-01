@@ -28,7 +28,7 @@ class AgentCliE2EFixture {
         val owner=Account(node.path("id").asText(),node.path("displayName").asText(),node.path("handle").asText(),owner=true,enabled=node.path("enabled").asBoolean(),epoch=node.path("epoch").asInt())
         fun instance(id:String,name:String,port:Int,runner:String?) {
             val dir=data.resolve(id).createDirectories();dir.resolve("server").createDirectories()
-            dir.resolve("instance.json").writeText(mapper.writeValueAsString(Instance(id,name,loaderVersion="21.1.77",port=port,memoryMb=2048,javaPath=System.getProperty("java.home")+"/bin/java",runnerId=runner)))
+            dir.resolve("instance.json").writeText(mapper.writeValueAsString(Instance(id,name,loaderVersion="21.1.77",port=port,memoryMb=2048,javaPath=JavaRuntimes.own(),runnerId=runner)))
         }
         instance("e2e-alpha","E2E Alpha",25565,null);instance("e2e-bravo","E2E Bravo",25566,"runner-e2e-2")
         data.resolve("e2e-alpha/console.log").writeText("[12:00:00] [Server thread/INFO]: Done (3.2s)! For help, type \"help\"\n[12:00:05] [Server thread/INFO]: Steve[/198.51.100.23:50211] logged in\n[12:00:06] [Server thread/INFO]: rcon.password=hunter2-fixture\n[12:00:07] [Server thread/WARN]: config at /Users/fixtureuser/server\n")

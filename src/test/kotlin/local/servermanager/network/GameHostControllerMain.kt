@@ -7,7 +7,7 @@ object GameHostControllerMain {
     @JvmStatic fun main(args:Array<String>) {
         val home=Path.of(args[0]);val game=Path.of(args[1])
         val client=GameHostClient.connect(home,"controller-crashing")
-        val java=Path.of(System.getProperty("java.home"),"bin","java").toString()
+        val java=JavaRuntimes.own()
         val started=client.start("srv",listOf(java,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString(),"chatter"),game,System.getenv())
         println("PID ${started.process.pid()}");System.out.flush()
         Thread.sleep(600_000)
@@ -29,7 +29,7 @@ object GameHostControllerMainSleep {@JvmStatic fun main(args:Array<String>){Thre
 
 object DetachedHostLauncherFixture {
     @JvmStatic fun main(args:Array<String>) {
-        val java=Path.of(System.getProperty("java.home"),"bin","java").toString()
+        val java=JavaRuntimes.own()
         check(GameHostMain.spawnDetached(Path.of(args[0]),java,args[1],false))
         println("HOST_STARTED");System.out.flush()
     }

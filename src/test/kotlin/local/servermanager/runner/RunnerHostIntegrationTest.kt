@@ -19,7 +19,7 @@ class RunnerHostIntegrationTest {
         val jar=Path.of("build/libs/server-manager-${Path.of("VERSION").readText().trim()}.jar").toAbsolutePath()
         assertTrue(jar.isRegularFile(),"test task must build bootJar first")
         val home=Files.createTempDirectory("runner-host-flow");val game=home.resolve("game").createDirectories()
-        val javaBin=Path.of(System.getProperty("java.home"),"bin","java").toString()
+        val javaBin=JavaRuntimes.own()
         // Flatten only the packaged app classes for a normal JVM test driver. The resident service runs the real bootJar.
         val flat=home.resolve("app-classes.jar")
         JarOutputStream(flat.outputStream()).use {out->JarFile(jar.toFile()).use {input->input.entries().asSequence().filter {it.name.startsWith("BOOT-INF/classes/") && !it.isDirectory}.forEach {entry->out.putNextEntry(JarEntry(entry.name.removePrefix("BOOT-INF/classes/")));input.getInputStream(entry).use {it.copyTo(out)};out.closeEntry()}}}
@@ -30,7 +30,7 @@ class RunnerHostIntegrationTest {
         val instance=Instance(id,"Fake",loader="Fabric",loaderVersion="test",port=echo.localPort,memoryMb=512,javaPath=javaBin,runnerId=agentId,fileSyncEnabled=false)
         folder.resolve("instance.json").writeText(mapper.writeValueAsString(instance))
         val process=try {
-            assertTrue(GameHostMain.spawnDetached(home,javaBin,jar.toString(),false))
+            assertTrue(GameHostMain.spawnDetached(home,javaBin,jar.toString(),System.getProperty("os.name").startsWith("Windows")))
             GameHostClient.connect(home,"seed",retryMillis=10000).use {it.start(id,listOf(javaBin,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString(),"chatter"),game,System.getenv(),echo.localPort).process}
         } catch(e:Throwable){TestHosts.remove(home);throw e}
         val pid=process.pid();Thread.sleep(300)
@@ -111,7 +111,7 @@ class RunnerHostIntegrationTest {
         JarOutputStream(flat.outputStream()).use {out->JarFile(jar.toFile()).use {input->input.entries().asSequence().filter {it.name.startsWith("BOOT-INF/classes/") && !it.isDirectory}.forEach {entry->out.putNextEntry(JarEntry(entry.name.removePrefix("BOOT-INF/classes/")));input.getInputStream(entry).use {it.copyTo(out)};out.closeEntry()}}}
         GameHostService(home,"future",protocol=2,minCompatible=2).use {service->
             assertTrue(service.start())
-            val javaBin=Path.of(System.getProperty("java.home"),"bin","java").toString()
+            val javaBin=JavaRuntimes.own()
             val p=ProcessBuilder(javaBin,"-cp",flat.toString()+java.io.File.pathSeparator+System.getProperty("java.class.path"),"local.servermanager.RunnerHostControllerFixture",home.toString(),UUID.randomUUID().toString()).redirectErrorStream(true).start()
             assertTrue(p.waitFor(15,TimeUnit.SECONDS));val output=p.inputStream.bufferedReader().readText()
             assertNotEquals(0,p.exitValue());assertFalse(output.contains("HOST_INITIALIZED"));assertFalse(output.contains("CONTROLLER_READY"))

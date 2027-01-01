@@ -20,7 +20,7 @@ class HostedRelayTest {
     @AfterEach fun cleanup(){closeables.reversed().forEach {runCatching {it.close()}}}
     private fun <T:AutoCloseable> T.track():T{closeables.add(this);return this}
     private val mapper=jacksonObjectMapper()
-    private fun javaBin()=Path.of(System.getProperty("java.home"),"bin","java").toString()
+    private fun javaBin()=JavaRuntimes.own()
     private fun await(m:String,t:Long=15000,tick:()->Unit={},why:()->Any?={null},c:()->Boolean){val end=System.currentTimeMillis()+t;while(true){tick();if(c())return;if(System.currentTimeMillis()>=end)fail(listOfNotNull(m,why()).joinToString(": "));Thread.sleep(40)}}
     private fun varint(o:ByteArrayOutputStream,v0:Int){var v=v0;while(true){if(v and 0x7f.inv()==0){o.write(v);return};o.write(v and 0x7f or 0x80);v=v ushr 7}}
     private fun handshake(host:String):ByteArray {val b=ByteArrayOutputStream();varint(b,0);varint(b,767);val n=host.toByteArray();varint(b,n.size);b.write(n);b.write(0x63);b.write(0xdd);varint(b,2);val p=ByteArrayOutputStream();varint(p,b.size());b.writeTo(p);return p.toByteArray()}
