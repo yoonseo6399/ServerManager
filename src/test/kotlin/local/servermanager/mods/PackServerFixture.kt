@@ -15,18 +15,20 @@ import kotlin.io.path.*
  * No network: pack downloads are served from memory through [FixtureImporter].
  */
 internal object SamplePack {
+    // A fixed time: ZipEntry takes the clock, and the same JAR built twice would differ when two seconds pass in between.
+    private fun entry(name:String)=ZipEntry(name).apply {timeLocal=java.time.LocalDateTime.of(2026,1,1,0,0)}
     const val MC="1.21.11"
     const val LOADER="0.19.3"
     fun jar(id:String,environment:String="*",version:String="1"):ByteArray {
         val out=ByteArrayOutputStream();ZipOutputStream(out).use {zip->
-            zip.putNextEntry(ZipEntry("fabric.mod.json"));zip.write("""{"schemaVersion":1,"id":"$id","version":"$version","environment":"$environment"}""".toByteArray());zip.closeEntry()
-            zip.putNextEntry(ZipEntry("$id/Marker.class"));zip.write("$id-$version".toByteArray());zip.closeEntry()
+            zip.putNextEntry(entry("fabric.mod.json"));zip.write("""{"schemaVersion":1,"id":"$id","version":"$version","environment":"$environment"}""".toByteArray());zip.closeEntry()
+            zip.putNextEntry(entry("$id/Marker.class"));zip.write("$id-$version".toByteArray());zip.closeEntry()
         };return out.toByteArray()
     }
     /** One JAR that declares several mod IDs of its own, as bundles do. */
     fun bundle(vararg ids:String,version:String="1"):ByteArray {
         val out=ByteArrayOutputStream();ZipOutputStream(out).use {zip->
-            zip.putNextEntry(ZipEntry("META-INF/neoforge.mods.toml"));zip.write(("modLoader=\"javafml\"\n"+ids.joinToString("") {"[[mods]]\nmodId=\"$it\"\nversion=\"$version\"\n"}).toByteArray());zip.closeEntry()
+            zip.putNextEntry(entry("META-INF/neoforge.mods.toml"));zip.write(("modLoader=\"javafml\"\n"+ids.joinToString("") {"[[mods]]\nmodId=\"$it\"\nversion=\"$version\"\n"}).toByteArray());zip.closeEntry()
         };return out.toByteArray()
     }
     fun hex(algorithm:String,bytes:ByteArray)=MessageDigest.getInstance(algorithm).digest(bytes).joinToString("") {"%02x".format(it)}
@@ -36,8 +38,8 @@ internal object SamplePack {
         val files=downloads.map {d->mapOf("path" to d.path,"hashes" to mapOf("sha1" to hex("SHA-1",d.declaredBytes),"sha512" to hex("SHA-512",d.declaredBytes)),"env" to mapOf("client" to "required","server" to d.server),"downloads" to listOf(d.url),"fileSize" to d.declaredBytes.size)}
         val index=mapOf("formatVersion" to 1,"game" to "minecraft","versionId" to version,"name" to name,"files" to files,"dependencies" to mapOf("minecraft" to minecraft,"fabric-loader" to loader))
         val out=ByteArrayOutputStream();ZipOutputStream(out).use {zip->
-            zip.putNextEntry(ZipEntry("modrinth.index.json"));zip.write(mapper.writeValueAsBytes(index));zip.closeEntry()
-            entries.forEach {(path,bytes)->zip.putNextEntry(ZipEntry(path));zip.write(bytes);zip.closeEntry()}
+            zip.putNextEntry(entry("modrinth.index.json"));zip.write(mapper.writeValueAsBytes(index));zip.closeEntry()
+            entries.forEach {(path,bytes)->zip.putNextEntry(entry(path));zip.write(bytes);zip.closeEntry()}
         };return out.toByteArray()
     }
     /** The existing server before the update. Paths that must never change are returned with their bytes. */
