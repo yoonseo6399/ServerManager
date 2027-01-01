@@ -1,4 +1,4 @@
-상태: 전체·브라우저 시험 통과(`4ba53e6`), 미게시 (기준 `460222a`, beta.67 다음 후보)
+상태: 0.7.0-beta.68에 들어감. 시험 결과는 [candidate-after-beta.67.md](candidate-after-beta.67.md)
 # mrpack 병합 업데이트가 같은 모드의 예전 JAR을 남기는 문제
 
 ## 결함
