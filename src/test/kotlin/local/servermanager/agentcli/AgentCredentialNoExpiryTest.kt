@@ -92,10 +92,10 @@ class AgentCredentialNoExpiryTest {
         assertFailsWith<IllegalArgumentException> {store.issue(owner(),AgentCredentialRequest("x",ttlMinutes=4,instanceIds=setOf("i1")),yes,yes)}
         assertFailsWith<IllegalArgumentException> {store.issue(owner(),AgentCredentialRequest("x",ttlMinutes=1441,instanceIds=setOf("i1")),yes,yes)}
         repeat(9) {store.issue(owner(),never("n$it"),yes,yes)}
-        repeat(10) {store.issue(owner(),AgentCredentialRequest("f$it",ttlMinutes=30,instanceIds=setOf("i1")),yes,yes)}
-        assertEquals(20,store.list().count {it.status=="ACTIVE"})
-        assertContains(assertFailsWith<IllegalArgumentException> {store.issue(owner(),never("one-more"),yes,yes)}.message!!,"20개까지")
-        assertEquals(20,store.revokeAll("owner-1"));assertTrue(store.list().all {it.status=="REVOKED"})
+        repeat(30) {store.issue(owner(),AgentCredentialRequest("f$it",ttlMinutes=30,instanceIds=setOf("i1")),yes,yes)}
+        assertEquals(40,store.list().count {it.status=="ACTIVE"})
+        assertContains(assertFailsWith<IllegalArgumentException> {store.issue(owner(),never("one-more"),yes,yes)}.message!!,"40개까지")
+        assertEquals(40,store.revokeAll("owner-1"));assertTrue(store.list().all {it.status=="REVOKED"})
     }
 
     @Test fun `existing finite records load unchanged and inconsistent expiry fails closed`() {

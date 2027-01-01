@@ -71,7 +71,7 @@ class LocalAdminCommands(private val accounts:AuthStore,private val store:AgentC
                 require(store.list().any {it.id==id && it.createdBy==user.id})
                 mutate(selected,"revoke $id") {mapOf("revoked" to store.revoke(id,it.id))}
             }
-            "issue-discord","issue-dm","issue-diagnostic"->issue(dir,selected,op,options)
+            "issue-discord","issue-dm","issue-diagnostic"->reasoned {issue(dir,selected,op,options)}
             "instances"->{
                 options.done()
                 manager.list().filter {accounts.allowed(user.id,(it["config"] as Instance).id,false)}.map(::summary)
@@ -84,7 +84,7 @@ class LocalAdminCommands(private val accounts:AuthStore,private val store:AgentC
             "status"->{
                 options.done()
                 mapOf("version" to updates.current,"restart" to desktop.serviceRestartStatus(),
-                    "agentApi" to settings.enabled,"update" to desktop.updates.current(UpdateComponents.MANAGER_APP)?.stage)
+                    "agentApi" to settings.enabled,"credentialLimit" to AgentCredentialStore.MAX_ACTIVE,"update" to desktop.updates.current(UpdateComponents.MANAGER_APP)?.stage)
             }
             "manager-restart"->{
                 options.done()
@@ -119,6 +119,25 @@ class LocalAdminCommands(private val accounts:AuthStore,private val store:AgentC
     private fun explained(block:()->Unit) = try {block()} catch(e:Exception) {
         if(e is IllegalArgumentException || e is IllegalStateException)throw LocalAdminError("denied_or_invalid",e.message ?: "요청을 처리할 수 없습니다",AgentCli.FORBIDDEN)
         throw e
+    }
+
+    /**
+     * Why no credential was issued. The owner is already verified here. Code and exit stay `denied_or_invalid` and 4, so older scripts
+     * keep working; `data.reason` is the stable word for new ones. Anything without a text written for people stays unexplained.
+     */
+    private fun <T> reasoned(block:()->T):T {
+        fun refuse(reason:String,message:String,more:Map<String,Any> = emptyMap()):Nothing =
+            throw LocalAdminError("denied_or_invalid",message,AgentCli.FORBIDDEN,mapOf("reason" to reason)+more)
+        if(!settings.enabled)refuse("agent_api_disabled","에이전트 API가 꺼져 있어 자격 증명을 발급할 수 없습니다")
+        return try {block()}
+            catch(e:CredentialLimitReached) {refuse("credential_limit",e.message!!,mapOf("limit" to AgentCredentialStore.MAX_ACTIVE))}
+            catch(e:AgentApiException) {refuse(e.code,e.message)}
+            catch(_:java.nio.file.FileAlreadyExistsException) {refuse("output_exists","같은 이름의 토큰 파일이 이미 있습니다. --out에 새 이름을 쓰세요")}
+            catch(e:IllegalArgumentException) {
+                val text=e.message
+                if(text==null || text.none {it in '가'..'힣'})throw e
+                refuse("invalid_request",text)
+            }
     }
 
     private fun summary(row:Map<String,Any?>):Map<String,Any?> {
