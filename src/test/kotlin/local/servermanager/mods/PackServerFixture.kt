@@ -105,5 +105,5 @@ internal class PackServerHarness(val temp:Path) {
     }
     /** With file sync ON, a runner edit leaves runner-edits.pending until the runner's edit copy is accepted centrally. No runner publishes here, so acknowledge it explicitly. */
     fun acknowledgeRunnerEdits(){manager.root.resolve(id).resolve("runner-edits.pending").deleteIfExists()}
-    fun close(){updates.close();mods.close();importer.shutdown();manager.runtime(id).state="STOPPED";manager.runtime(id).remotePid=null;manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()}
+    fun close(){updates.close();mods.close();importer.shutdown();manager.runtime(id).state="STOPPED";manager.runtime(id).remotePid=null;manager.shutdown();manager.root.resolve(id).deleteTree()}
 }

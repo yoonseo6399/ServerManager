@@ -51,7 +51,7 @@ class PowerSavingTest {
             manager.remoteCommitted(id,"device-a")
             assertEquals("IDLE",power.status(id).lastStopReason)
             val reloaded=PowerSaving(manager);try{assertEquals("IDLE",reloaded.status(id).lastStopReason)}finally{reloaded.close()}
-        } finally {power.close();manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()}
+        } finally {power.close();manager.shutdown();manager.root.resolve(id).deleteTree()}
     }
     @Test fun `remote confirmations bind to selected device and request and rejection resets activity`() {
         val manager=ServerManager();val id=(manager.create(CreateRequest("remote-power","21.1.219",freePort(),512,javaPath=fixtureJava))["config"] as Instance).id
@@ -65,7 +65,7 @@ class PowerSavingTest {
             manager.remoteIdleResult(id,"device-a","next",true);assertEquals("STOPPING",r.state);assertEquals("IDLE",r.stopReason);assertTrue(r.remoteStopRequested)
             r.state="STOPPED";r.remotePid=null
             manager.remoteIdleResult(id,"device-a","next",true);assertEquals("STOPPED",r.state)
-        } finally {manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()}
+        } finally {manager.shutdown();manager.root.resolve(id).deleteTree()}
     }
     @Test fun `durable runner idle exit survives lost acknowledgement and central memory reset without crash notice or auto restart`() {
         val manager=ServerManager();val id=(manager.create(CreateRequest("idle-exit", "21.1.219",freePort(),512,javaPath=fixtureJava))["config"] as Instance).id
@@ -85,7 +85,7 @@ class PowerSavingTest {
             assertFalse(AutoRestart.eligible(AutoRestartPolicy(true,includeManual=true),exit))
             assertFalse(manager.root.resolve(id).resolve("remote-exit.json").exists())
             assertFailsWith<IllegalStateException>{manager.remoteExited(id,"device-a",RunnerExitReport(0,reason="IDLE"))}
-        } finally {sub.close();manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()}
+        } finally {sub.close();manager.shutdown();manager.root.resolve(id).deleteTree()}
     }
 
 }

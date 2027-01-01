@@ -92,7 +92,7 @@ class LiveRunnerOperationsTest {
         val manager=ServerManager();val cfg=(manager.create(CreateRequest("snapshot-${UUID.randomUUID()}","0.16.14",freePort(),512,javaPath=fixtureJava,loader="Fabric"))["config"] as Instance)
         manager.instance(cfg.id).runnerId="runner";manager.runtime(cfg.id).state="STOPPED"
         val controller=mock(RemoteController::class.java);`when`(controller.supportsLiveFiles(manager.instance(cfg.id))).thenReturn(true);manager.attachRemoteController(controller)
-        try{action(manager,manager.instance(cfg.id))}finally{manager.shutdown();manager.root.resolve(cfg.id).toFile().deleteRecursively()}
+        try{action(manager,manager.instance(cfg.id))}finally{manager.shutdown();manager.root.resolve(cfg.id).deleteTree()}
     }
     @Test fun `web start creates no lease before recovered host exit clears`()=managerFixture {manager,cfg->
         val base=manager.root.resolve(cfg.id);val diag=base.resolve("host-exit-diagnostic.json")
@@ -634,7 +634,7 @@ class LiveRunnerOperationsTest {
                 assertTrue(reopened.runtime(cfg.id).remoteWorkerReady);assertTrue(reopened.runtime(cfg.id).remoteCloudReady)
                 assertEquals("other-runner",otherLease.readText());assertEquals("RUNNING",manager.runtime(other.id).state)
             }finally{reopened.shutdown()}
-        }finally{manager.root.resolve(other.id).toFile().deleteRecursively()}
+        }finally{manager.root.resolve(other.id).deleteTree()}
     }
 
 }

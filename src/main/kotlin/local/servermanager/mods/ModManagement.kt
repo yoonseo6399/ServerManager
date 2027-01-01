@@ -202,7 +202,7 @@ class ModManagement(private val manager:ServerManager,private val catalog:Modrin
                 Files.copy(original,stage.resolve(p))
             }
             DeltaTransfer.apply(mods,stage,before,after,home.resolve("mod-backups"))
-        } finally {stage.toFile().deleteRecursively()}
+        } finally {stage.deleteTree()}
         val propsFile=server.resolve("server.properties");val props=Properties().apply {if(propsFile.exists())propsFile.inputStream().use {load(it)}}
         props.setProperty("level-name","sm-debug-${s.id.take(8)}-${trial.number}")
         propsFile.outputStream().use {props.store(it,"Isolated manual mod test; original worlds are untouched")}

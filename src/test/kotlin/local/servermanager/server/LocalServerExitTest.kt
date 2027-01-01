@@ -17,7 +17,7 @@ class LocalServerExitTest {
     @AfterEach fun cleanup() {
         closeables.reversed().forEach {runCatching {it.close()}}
         pids.forEach {pid->ProcessHandle.of(pid).ifPresent {it.destroyForcibly()}}
-        managers.forEach {runCatching {it.shutdown()}};folders.forEach {it.toFile().deleteRecursively()}
+        managers.forEach {runCatching {it.shutdown()}};folders.forEach {it.deleteTree()}
     }
     private fun <T:AutoCloseable> T.track():T{closeables.add(this);return this}
     private fun await(message:String,timeout:Long=20000,condition:()->Boolean){val end=System.currentTimeMillis()+timeout;while(!condition()){assertTrue(System.currentTimeMillis()<end,message);Thread.sleep(30)}}

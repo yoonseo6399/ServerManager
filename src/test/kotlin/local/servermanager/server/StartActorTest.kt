@@ -43,6 +43,6 @@ class StartActorTest {
             manager.remoteState(i.id,"runner","RUNNING");manager.remoteState(i.id,"runner","RUNNING")
             assertEquals(listOf(first,next),events.filter {it.kind=="start"}.map {it.startActor})
             manager.remoteExited(i.id,"runner",RunnerExitReport(0));manager.remoteCommitted(i.id,"runner")
-        }finally{sub.close();manager.shutdown();manager.root.resolve(i.id).toFile().deleteRecursively()}
+        }finally{sub.close();manager.shutdown();manager.root.resolve(i.id).deleteTree()}
     }
 }

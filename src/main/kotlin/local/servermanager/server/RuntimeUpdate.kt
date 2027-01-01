@@ -29,7 +29,7 @@ class RuntimeUpdate(private val server:Path,private val history:Path,private val
                 promote(server,stage,backup)
                 update("COMPLETE","버전 변경 완료 · 월드·모드·설정은 보존했습니다")
             }catch(e:Exception){update("FAILED","설치·반영에 실패했습니다. 백업 위치를 확인하세요",error=e.message?.take(500))}
-            finally {stage?.toFile()?.deleteRecursively()}
+            finally {stage?.deleteTree()}
         }
         return result
     }

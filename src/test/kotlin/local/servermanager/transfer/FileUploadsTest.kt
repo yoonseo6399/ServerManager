@@ -38,7 +38,7 @@ class FileUploadsTest {
   }} as RemoteController
   manager.attachRemoteController(proxy);uploads=FileUploads(manager,RemoteFiles(manager),accounts)
  }
- @AfterEach fun cleanup(){uploads.close();accounts.close();manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively();tokens.forEach {manager.root.resolve("file-uploads/$it").toFile().deleteRecursively()}}
+ @AfterEach fun cleanup(){uploads.close();accounts.close();manager.shutdown();manager.root.resolve(id).deleteTree();tokens.forEach {manager.root.resolve("file-uploads/$it").deleteTree()}}
  private fun create(content:ByteArray,name:String="mod.jar",path:String="mods"):FileUploadStatus {
   val s=uploads.create(owner,id,FileUploadRequest(name,content.size.toLong(),path,UUID.randomUUID().toString()));tokens.add(s.token)
   if(content.isNotEmpty())uploads.append(owner,id,s.token,0,content.inputStream());return s

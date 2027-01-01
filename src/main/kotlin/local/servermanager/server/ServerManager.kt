@@ -389,7 +389,7 @@ class ServerManager {
                 runCatching {if(moved)Files.move(target,stage,StandardCopyOption.ATOMIC_MOVE);Files.move(backup,target,StandardCopyOption.ATOMIC_MOVE);root.resolve(id).resolve("installed.ok").deleteIfExists()}.onFailure {e.addSuppressed(it)}
                 throw e
             }
-            if(!backup.toFile().deleteRecursively())r.event("warn","가져오기 전 초기 폴더 정리를 완료하지 못했습니다")
+            if(!backup.deleteTree())r.event("warn","가져오기 전 초기 폴더 정리를 완료하지 못했습니다")
         }
     }
     @Synchronized fun update(id: String, req: CreateRequest): Map<String, Any?> {

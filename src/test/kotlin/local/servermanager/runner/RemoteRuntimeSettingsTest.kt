@@ -15,7 +15,7 @@ class RemoteRuntimeSettingsTest {
     private val created=mutableListOf<String>()
     @AfterEach fun cleanup() {
         manager.shutdown()
-        created.forEach {id->manager.root.resolve(id).toFile().deleteRecursively()}
+        created.forEach {id->manager.root.resolve(id).deleteTree()}
     }
     private val java21="/runner/jdk-21/bin/java";private val java17="/runner/jdk-17/bin/java"
     private class FakeRunner(var report:RunnerRuntimeReport?):RemoteController {

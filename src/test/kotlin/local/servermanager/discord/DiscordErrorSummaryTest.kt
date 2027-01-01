@@ -93,6 +93,6 @@ java.lang.RuntimeException: unrelated mod diagnostics
             assertEquals(listOf("stop"),q.drain().map {it.first.kind})
             val route=DiscordAlertRoute(guild,channel,i.id,errors=true,stops=false)
             assertTrue(route.accepts(stop));assertFalse(route.copy(errors=false).accepts(stop))
-        } finally {sub.close();bot.close();manager.shutdown();manager.root.resolve(i.id).toFile().deleteRecursively()}
+        } finally {sub.close();bot.close();manager.shutdown();manager.root.resolve(i.id).deleteTree()}
     }
 }

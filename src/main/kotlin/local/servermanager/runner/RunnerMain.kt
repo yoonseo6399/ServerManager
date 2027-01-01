@@ -1164,7 +1164,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             current.createDirectories()
             DeltaTransfer.apply(current,stage,before,manifest,diagnosticRoot(id)?.resolve("transfer-backups") ?: folders.transferHistory(id))
             if(diagnosticRoot(id)==null && folders.custom(id))folders.published(id,manifest)
-        } finally { if(stage.exists())stage.toFile().deleteRecursively() }
+        } finally { if(stage.exists())stage.deleteTree() }
     }
     private fun startProcess(instance:Instance,onSpawned:()->Unit) { synchronized(lifecycle) {
         updateCheckpoint()

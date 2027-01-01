@@ -136,7 +136,7 @@ class ServerArchiveImporter(private val manager:ServerManager) {
                 runCatching {synchronized(this){remove(dir)}}.onFailure {r.event("warn","서버 가져오기는 완료됐지만 임시 ZIP을 정리하지 못했습니다. 만료 후 다시 정리합니다")}
             } catch(e:Exception) {
                 synchronized(r){r.state="IMPORT_FAILED";r.archiveImport=r.archiveImport?.copy(phase="FAILED",message=(e.message ?: "압축파일 가져오기 실패").take(500));r.event("error","서버 ZIP 가져오기 실패: ${e.message}. 원본 ZIP을 다시 가져오세요")}
-                stage.toFile().deleteRecursively()
+                stage.deleteTree()
             } finally {synchronized(this){active.remove(req.token)};stopRequested.remove(req.token)}
         }
         return manager.view(id)

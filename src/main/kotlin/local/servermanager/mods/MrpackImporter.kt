@@ -195,12 +195,12 @@ class MrpackImporter(private val manager: ServerManager,private val catalog: Mod
             input.use { PackFormat.copyBounded(it,dir.resolve("pack.mrpack"),PackFormat.MAX_FILE) }
             val result=PackPreview(token,PackFormat.inspect(dir.resolve("pack.mrpack")),Instant.now().plusSeconds(86400).toString())
             dir.resolve("preview.json").writeText(mapper.writeValueAsString(result));return result
-        } catch(e:Exception) { dir.toFile().deleteRecursively();throw e }
+        } catch(e:Exception) { dir.deleteTree();throw e }
     }
     /** Drops the stored copy of a pack. False while its import still runs. */
     @Synchronized fun discard(token:String):Boolean {
         require(token.matches(Regex("[a-f0-9-]{36}"))) { "잘못된 가져오기 토큰" }
-        return token !in active && imports.resolve(token).toFile().deleteRecursively()
+        return token !in active && imports.resolve(token).deleteTree()
     }
     /** Ends a running import before its files reach the server. No effect once the installer runs. */
     fun stopImport(token:String) {if(synchronized(this){token in active})stopRequested.add(token)}
@@ -241,10 +241,10 @@ class MrpackImporter(private val manager: ServerManager,private val catalog: Mod
                 manager.root.resolve(id).resolve("import.pending").deleteExisting()
                 r.event("system","모드팩 파일 검증 완료. ${plan.loader} 설치를 시작합니다.")
                 manager.install(id)
-                dir.toFile().deleteRecursively()
+                dir.deleteTree()
             } catch(e:Exception) {
                 synchronized(r) { r.state="IMPORT_FAILED";r.event("error","mrpack 가져오기 실패: ${e.message}. 원본 팩을 다시 가져오세요.") }
-                stage.toFile().deleteRecursively()
+                stage.deleteTree()
             } finally {synchronized(this) {active.remove(req.token)};stopRequested.remove(req.token);done.remove(req.token)}
         }
         return manager.view(id)

@@ -252,7 +252,7 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
                     atomicText(receipt(instanceId,transferId),mapper.writeValueAsString(TransferReceipt(runnerId,instanceId,saved.context,importRequest,generation)))
                     if(generation!=null)manager.snapshotCommitted(instanceId,runnerId,generation)
                     else if(manager.root.resolve(instanceId).resolve("remote-lease").exists())manager.remoteCommitted(instanceId,runnerId,importRequest)
-                    pending.remove(transferId);cacheRoot.resolve(transferId).toFile().deleteRecursively();file.deleteIfExists()
+                    pending.remove(transferId);cacheRoot.resolve(transferId).deleteTree();file.deleteIfExists()
                     return@locked RunnerTransferPlan(transferId,emptySet())
                 }
             }
@@ -337,7 +337,7 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
         atomicText(done,mapper.writeValueAsString(TransferReceipt(runnerId,instanceId,manager.profileDir(instanceId).toAbsolutePath().toString(),transfer.importRequest,transfer.generation)))
         pending.remove(transferId)
         fileLocks.keys.removeIf {it.startsWith("$transferId/")}
-        transfer.folder.toFile().deleteRecursively();record(transfer.folder).deleteIfExists()
+        transfer.folder.deleteTree();record(transfer.folder).deleteIfExists()
         done.parent.listDirectoryEntries("*.json").sortedByDescending {it.getLastModifiedTime()}.drop(20).forEach {it.deleteIfExists()}
         invalidateInventory(instanceId)
         if(transfer.generation!=null)manager.snapshotCommitted(instanceId,runnerId,transfer.generation) else manager.remoteCommitted(instanceId,runnerId,transfer.importRequest)

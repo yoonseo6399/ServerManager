@@ -21,7 +21,7 @@ class HostedLocalGamesTest {
         val home=Files.createTempDirectory("hl-home");val game=Files.createTempDirectory("hl-game")
         val service=GameHostService(home,"0.5.2").track();assertTrue(service.start())
         val first=ServerManager();val id=(first.create(CreateRequest("hosted local","21.1.252",31991,512,javaBin()))["config"] as Instance).id
-        cleanup.add {first.root.resolve(id).toFile().deleteRecursively()}
+        cleanup.add {first.root.resolve(id).deleteTree()}
         // A game the host already owns for this server (what a launch through HostedGames produces).
         val launcher=HostedGames(home,"manager-1",{false},retryMillis=2000).track()
         val command=listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",game.toString(),"chatter")

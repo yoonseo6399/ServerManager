@@ -18,8 +18,8 @@ class RunnerInstallResultTest {
     private fun create(manager:ServerManager)=manager.create(CreateRequest("late-install-fixture","21.1.249",freePort(),512))["config"] as Instance
     private fun cleanup(manager:ServerManager,id:String) {
         manager.shutdown()
-        manager.root.resolve(id).toFile().deleteRecursively()
-        manager.root.resolve("deleted-instances").takeIf {it.exists()}?.listDirectoryEntries("$id-*")?.forEach {it.toFile().deleteRecursively()}
+        manager.root.resolve(id).deleteTree()
+        manager.root.resolve("deleted-instances").takeIf {it.exists()}?.listDirectoryEntries("$id-*")?.forEach {it.deleteTree()}
     }
     @Test fun `unknown and deleted install results leave the decorated control session open for heartbeat`() {
         val manager=ServerManager();val instance=create(manager)

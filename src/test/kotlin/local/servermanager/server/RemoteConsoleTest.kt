@@ -15,7 +15,7 @@ class RemoteConsoleTest {
         val manager=ServerManager()
         val id=(manager.create(CreateRequest("remote-console-${UUID.randomUUID()}","21.1.264",freePort(),512))["config"] as Instance).id
         try {manager.assignRunner(id,"runner");action(manager,id)}
-        finally {manager.runtime(id).state="STOPPED";manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()}
+        finally {manager.runtime(id).state="STOPPED";manager.shutdown();manager.root.resolve(id).deleteTree()}
     }
     private fun api(manager:ServerManager)=Api(manager,mock(AuthStore::class.java),mock(RunnerRegistry::class.java),mock(GameNetwork::class.java),RemoteFiles(manager))
 

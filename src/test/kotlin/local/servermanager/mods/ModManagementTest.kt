@@ -44,7 +44,7 @@ class ModManagementTest {
             mods.refresh(id);waitJob(mods,id);action(manager,mods,id)
         } finally {
             val r=manager.runtime(id);r.process=null;r.state="STOPPED";r.modBusy=false
-            mods.close();manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively()
+            mods.close();manager.shutdown();manager.root.resolve(id).deleteTree()
         }
     }
     @Test fun `disable is dependency closed reversible content preserving and stale revision guarded`()=fixture {manager,mods,id->

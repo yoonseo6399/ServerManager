@@ -21,7 +21,7 @@ class ConsoleAndStartupTest {
             @Suppress("UNCHECKED_CAST") val next=manager.eventPage(id,null,tail.last().seq,300)["events"] as List<Event>
             assertEquals(listOf("list"),next.map { it.text })
             assertFailsWith<IllegalArgumentException> { manager.eventPage(id,null,null,100000) }
-        } finally { manager.shutdown();manager.root.resolve(id).toFile().deleteRecursively() }
+        } finally { manager.shutdown();manager.root.resolve(id).deleteTree() }
     }
     @Test fun `startup toggle writes only a user agent and escapes paths`() {
         val app=temp.resolve("Apps & tools/Server Manager.app")

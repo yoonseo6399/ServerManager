@@ -280,7 +280,7 @@ class PackUpdates(private val manager:ServerManager,private val importer:MrpackI
             step="INSPECT";val plan=PackFormat.inspect(dir.resolve("pack.mrpack"))
             step="COMPATIBILITY";compatibility(instance,plan);plan
         } catch(e:Exception){
-            dir.toFile().deleteRecursively()
+            dir.deleteTree()
             val error=PackDiagnostics.error(e,step,correlation).let {if(it.code=="UNKNOWN" && step in setOf("UPLOAD","INSPECT"))it.copy(code="PACK_INVALID",title=PackDiagnostics.title("PACK_INVALID")) else it}
             prepared[id]=Prepared(PackUpdateStatus(token,"FAILED","${error.title}: ${error.detail}",step=step,error=error,correlationId=correlation,startedAt=started,updatedAt=now()),dir)
             runCatching {manager.runtime(id).event("error","mrpack 업데이트 미리보기 실패 [$correlation] ${error.code}: ${error.detail}")}

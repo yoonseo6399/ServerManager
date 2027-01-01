@@ -33,7 +33,7 @@ class FolderImportTest {
             manager.remoteState(instance.id,"runner","RUNNING");assertEquals("STOPPED",manager.view(instance.id)["state"])
             manager.remoteState(instance.id,"runner","STOPPING");assertEquals("STOPPED",manager.view(instance.id)["state"])
             assertEquals(complete,manager.view(instance.id)["fileTransfer"])
-        } finally {manager.shutdown();manager.root.resolve(instance.id).toFile().deleteRecursively()}
+        } finally {manager.shutdown();manager.root.resolve(instance.id).deleteTree()}
     }
     @Test fun `import reserves stopped instance supports 20 GiB status and finishes without starting or stop alerts`() {
         val manager=ServerManager();val instance=manager.create(CreateRequest("folder-import-test","21.1.219",freePort(),512))["config"] as Instance
@@ -72,7 +72,7 @@ class FolderImportTest {
             assertEquals("COMPLETE",manager.folderImportState(instance.id,"runner",ticket));assertEquals(listOf("import"),signals);assertEquals(0,starts)
             assertFalse(manager.root.resolve(instance.id).resolve("remote-lease").exists())
             assertEquals("EXPIRED",manager.folderImportState(instance.id,"runner","old"))
-        } finally {sub.close();manager.shutdown();manager.root.resolve(instance.id).toFile().deleteRecursively()}
+        } finally {sub.close();manager.shutdown();manager.root.resolve(instance.id).deleteTree()}
     }
     @Test fun `failed or unsupported import keeps old files and releases only its own request`() {
         val manager=ServerManager();val instance=manager.create(CreateRequest("folder-failure","21.1.219",freePort(),512))["config"] as Instance
@@ -99,6 +99,6 @@ class FolderImportTest {
             assertEquals("FAILED",manager.view(instance.id)["state"]);assertEquals("keep",file.readText())
             assertFalse(manager.root.resolve(instance.id).resolve("remote-lease").exists())
             assertFailsWith<IllegalArgumentException>{FolderImportProgress("UPLOADING",bytes=-1).validated()}
-        } finally {manager.shutdown();manager.root.resolve(instance.id).toFile().deleteRecursively()}
+        } finally {manager.shutdown();manager.root.resolve(instance.id).deleteTree()}
     }
 }

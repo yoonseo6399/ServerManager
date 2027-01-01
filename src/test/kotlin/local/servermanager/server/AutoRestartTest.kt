@@ -71,7 +71,7 @@ class AutoRestartTest {
             manager.setDiagnosticActive(i.id,true);auto.tick(System.currentTimeMillis()+90000);assertEquals(2,starts)
             auto.cancel(i.id);manager.setDiagnosticActive(i.id,false);auto.tick(System.currentTimeMillis()+90000);assertEquals(2,starts)
             assertFailsWith<IllegalStateException>{manager.remoteExited(i.id,"runner",RunnerExitReport(1))}
-        } finally {sub.close();auto.close();manager.shutdown();manager.root.resolve(i.id).toFile().deleteRecursively()}
+        } finally {sub.close();auto.close();manager.shutdown();manager.root.resolve(i.id).deleteTree()}
     }
     @Test fun `actual local process emits ready once then records crash report and separates manual stop`() {
         val manager=ServerManager()
@@ -92,7 +92,7 @@ class AutoRestartTest {
             val crash=signals.single {it.kind=="stop"}.exit!!;assertEquals(42,crash.code);assertFalse(crash.requested);assertEquals("crash-current-server.txt",crash.crashReport)
             manager.start(i.id);await {signals.count {it.kind=="start"}==2};manager.stop(i.id,false);await {signals.count {it.kind=="stop"}==2}
             val stopped=signals.last {it.kind=="stop"}.exit!!;assertTrue(stopped.requested);assertEquals("MANUAL",stopped.reason);assertEquals(0,stopped.code);assertNull(stopped.crashReport)
-        } finally {sub.close();manager.shutdown();manager.root.resolve(i.id).toFile().deleteRecursively()}
+        } finally {sub.close();manager.shutdown();manager.root.resolve(i.id).deleteTree()}
     }
     @Test fun `legacy Discord routes enable starts but never treat import signals as shutdown`() {
         val mapper=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()

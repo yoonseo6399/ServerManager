@@ -5,16 +5,30 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.*
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.util.UUID
 import java.util.concurrent.ConcurrentSkipListMap
 import kotlin.io.path.*
 
-/** Deletes a folder without following symbolic links. File.deleteRecursively() enters linked folders and deletes the files outside. */
+/**
+ * Deletes a folder without following symbolic links or Windows junctions. File.deleteRecursively() enters linked folders and deletes the
+ * files outside. Goes on after a file or folder that cannot be deleted; false when something is left.
+ */
 fun Path.deleteTree():Boolean {
     if(!exists(LinkOption.NOFOLLOW_LINKS))return true
     var complete=true
-    runCatching {Files.walk(this).use {paths->paths.sorted(Comparator.reverseOrder()).forEach {if(runCatching {Files.deleteIfExists(it)}.isFailure)complete=false}}}.onFailure {complete=false}
+    fun remove(path:Path) {if(runCatching {Files.deleteIfExists(path)}.isFailure)complete=false}
+    runCatching {Files.walkFileTree(this,object:SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir:Path,attrs:BasicFileAttributes):FileVisitResult {
+            // A junction claims to be a folder, but its content lies elsewhere.
+            if(!attrs.isOther)return FileVisitResult.CONTINUE
+            remove(dir);return FileVisitResult.SKIP_SUBTREE
+        }
+        override fun visitFile(file:Path,attrs:BasicFileAttributes):FileVisitResult {remove(file);return FileVisitResult.CONTINUE}
+        override fun visitFileFailed(file:Path,e:IOException):FileVisitResult {remove(file);return FileVisitResult.CONTINUE}
+        override fun postVisitDirectory(dir:Path,e:IOException?):FileVisitResult {remove(dir);return FileVisitResult.CONTINUE}
+    })}.onFailure {complete=false}
     return complete
 }
 /**

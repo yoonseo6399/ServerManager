@@ -68,7 +68,7 @@ class LocalAdminCreateTest {
     private fun jobs()=LocalAdminJobs(manager,archives,packs,auth,runners,network,audit).also {it.pollMillis=20}
     @BeforeEach fun open() {
         Files.createDirectory(dir,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
-        manager.root.resolve("local-jobs").toFile().deleteRecursively()
+        manager.root.resolve("local-jobs").deleteTree()
         doReturn(GameNetworkConfig()).`when`(network).config()
         doReturn(mock(DirectRelayManager::class.java)).`when`(relay).core
         auth=AuthStore(temp.resolve("security"));audit=AuditLog(temp.resolve("audit.jsonl"));store=AgentCredentialStore(temp.resolve("agent"))
@@ -84,9 +84,9 @@ class LocalAdminCreateTest {
     }
     @AfterEach fun close() {
         manager.gate.countDown();socket.close();jobs.close();archives.shutdown();packs.shutdown();manager.shutdown();auth.close()
-        manager.list().map {(it["config"] as Instance).id}.filter {it !in before}.forEach {manager.root.resolve(it).toFile().deleteRecursively()}
-        manager.root.resolve("local-jobs").toFile().deleteRecursively()
-        manager.root.resolve("deleted-instances").takeIf {it.exists()}?.listDirectoryEntries()?.filter {tag in runCatching {it.resolve("instance.json").readText()}.getOrDefault("")}?.forEach {it.toFile().deleteRecursively()}
+        manager.list().map {(it["config"] as Instance).id}.filter {it !in before}.forEach {manager.root.resolve(it).deleteTree()}
+        manager.root.resolve("local-jobs").deleteTree()
+        manager.root.resolve("deleted-instances").takeIf {it.exists()}?.listDirectoryEntries()?.filter {tag in runCatching {it.resolve("instance.json").readText()}.getOrDefault("")}?.forEach {it.deleteTree()}
     }
     private fun cli(exit:Int,vararg args:String):JsonNode {
         var text="";val code=AgentCli.run(arrayOf("local",*args),mapOf(LocalFiles.ENV to dir.toString()),out={assertEquals("",text,"one JSON object only");text=it})

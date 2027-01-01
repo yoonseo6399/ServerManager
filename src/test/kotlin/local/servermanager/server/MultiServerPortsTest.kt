@@ -23,7 +23,7 @@ class MultiServerPortsTest {
         val i=manager.create(CreateRequest("multi", "21.1.219",port,512))["config"] as Instance
         ids.add(i.id);return i
     }
-    @AfterEach fun cleanup(){manager.shutdown();ids.forEach {manager.root.resolve(it).toFile().deleteRecursively()}}
+    @AfterEach fun cleanup(){manager.shutdown();ids.forEach {manager.root.resolve(it).deleteTree()}}
     @Test fun `two servers on one computer get different ports and keep existing server unchanged`() {
         val a=create();val b=create();manager.assignRunner(a.id,"same");manager.runtime(a.id).state="RUNNING"
         manager.assignRunner(b.id,"same")

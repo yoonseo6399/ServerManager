@@ -26,7 +26,7 @@ object ModFiles {
             changes.forEach {(from,to)->Files.copy(FileInventory.safePath(directory,from),FileInventory.safePath(stage,to))}
             val after=RunnerFileManifest(before.files.filterKeys {it !in changes}+changes.map {(from,to)->to to before.files.getValue(from)},before.directories)
             DeltaTransfer.apply(directory,stage,before,after,history)
-        } finally {stage.toFile().deleteRecursively()}
+        } finally {stage.deleteTree()}
     }
     /** Fresh world: copy runtime/config/mods, skip saved worlds, reports, logs and common backup archives. */
     fun sandbox(source:Path,target:Path,onProgress:(Int,Long)->Unit={_,_->}) {

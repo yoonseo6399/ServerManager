@@ -17,7 +17,7 @@ class ServerArchiveImporterTest {
     private val before=manager.list().map {(it["config"] as Instance).id}.toSet()
     private val importer=ServerArchiveImporter(manager)
     private val tokens=mutableListOf<String>()
-    @AfterEach fun cleanup(){importer.shutdown();manager.shutdown();manager.list().map {(it["config"] as Instance).id}.filter {it !in before}.forEach {manager.root.resolve(it).toFile().deleteRecursively()};tokens.forEach {manager.root.resolve("archive-uploads/$it").toFile().deleteRecursively()}}
+    @AfterEach fun cleanup(){importer.shutdown();manager.shutdown();manager.list().map {(it["config"] as Instance).id}.filter {it !in before}.forEach {manager.root.resolve(it).deleteTree()};tokens.forEach {manager.root.resolve("archive-uploads/$it").deleteTree()}}
     private fun zip(files:Map<String,ByteArray>):ByteArray=java.io.ByteArrayOutputStream().also {bytes->ZipOutputStream(bytes).use {out->files.forEach {(name,data)->out.putNextEntry(ZipEntry(name));out.write(data);out.closeEntry()}}}.toByteArray()
     private fun upload(bytes:ByteArray):ServerArchivePreview {
         val u=importer.create("owner",ServerArchiveUploadRequest("server.zip",bytes.size.toLong()));tokens.add(u.token)

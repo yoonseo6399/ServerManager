@@ -49,7 +49,7 @@ class RemoteForceStopTest {
             r.state="SYNCING";r.remotePid=null
             assertFailsWith<IllegalStateException>{manager.stop(i.id,true)};assertTrue(lease.exists())
             assertContains(ServerExit(137,true,"FORCED").summary(),"강제 종료")
-        } finally {manager.shutdown();manager.root.resolve(i.id).toFile().deleteRecursively()}
+        } finally {manager.shutdown();manager.root.resolve(i.id).deleteTree()}
     }
 
     @Test fun `gateway rejects old offline and ungranted devices instead of silently sending unsupported force command`() {

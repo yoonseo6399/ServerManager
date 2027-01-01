@@ -20,7 +20,7 @@ class RunnerFoldersTest {
             val config=home.resolve("instances/$id/server-folder.properties");config.parent.createDirectories()
             Properties().apply {setProperty("path",server.toString());setProperty("initial","true");setProperty("jar","paper-custom.jar");setProperty("requiredJava","21")}.also {p->config.outputStream().use {p.store(it,"")}}
             test(home,server,id,RunnerFolders(home))
-        } finally {temp.toFile().deleteRecursively()}
+        } finally {temp.deleteTree()}
     }
     @Test fun `existing source stays in place and custom jar remains portable after handoff`()=fixture {home,server,id,folders->
         assertEquals(server,folders.directory(id));assertTrue(folders.initial(id));folders.checkStopped(id)

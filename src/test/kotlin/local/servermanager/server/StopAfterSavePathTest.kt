@@ -42,7 +42,7 @@ class StopAfterSavePathTest {
     /** A server folder whose JAR is the fixture, started by the manager's own launch code. */
     private fun server(m:ServerManager,mode:String):String {
         val id=(m.create(CreateRequest("stop-$mode-${UUID.randomUUID()}","0.16.14",port(),512,StopFixture.java(),loader="Fabric"))["config"] as Instance).id
-        cleanup.addLast {m.root.resolve(id).toFile().deleteRecursively()}
+        cleanup.addLast {m.root.resolve(id).deleteTree()}
         val dir=m.serverDir(id)
         val manifest=Manifest().apply {mainAttributes.putValue("Manifest-Version","1.0");mainAttributes.putValue("Main-Class","local.servermanager.StopFixtureMain")
             mainAttributes.putValue("Class-Path",System.getProperty("java.class.path").split(java.io.File.pathSeparator).joinToString(" ") {Path.of(it).toUri().toString()})}
@@ -179,7 +179,7 @@ class StopAfterSavePathTest {
         })
         fun create(vararg order:String):String {
             val id=(m.create(CreateRequest("stop-runner-${UUID.randomUUID()}","0.16.14",port(),512,StopFixture.java(),loader="Fabric"))["config"] as Instance).id
-            cleanup.addLast {m.root.resolve(id).toFile().deleteRecursively()}
+            cleanup.addLast {m.root.resolve(id).deleteTree()}
             m.instance(id).runnerId="runner";m.runtime(id).state="STOPPED";modes[id]=ArrayDeque(order.toList());return id
         }
         val restart=create("hang","clean");val idle=create("hang")

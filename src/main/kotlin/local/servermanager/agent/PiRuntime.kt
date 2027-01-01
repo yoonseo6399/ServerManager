@@ -50,7 +50,7 @@ open class PiRuntime(private val directory:Path) {
             active();stage.resolve("ready").writeText(digest)
             check(!root.exists()) {"불완전한 Pi 설치가 남아 있습니다. 관리 앱 Pi 설치 로그를 확인하세요."}
             Files.move(stage,root,StandardCopyOption.ATOMIC_MOVE);status("Pi $SDK 준비 완료");installed(root)
-        }finally {if(stage.exists()){runCatching {if(stage.resolve("setup.log").exists())Files.copy(stage.resolve("setup.log"),base.resolve("last-setup.log"),StandardCopyOption.REPLACE_EXISTING)};stage.toFile().deleteRecursively()}}
+        }finally {if(stage.exists()){runCatching {if(stage.resolve("setup.log").exists())Files.copy(stage.resolve("setup.log"),base.resolve("last-setup.log"),StandardCopyOption.REPLACE_EXISTING)};stage.deleteTree()}}
     }
     private fun run(argv:List<String>,cwd:Path,active:()->Unit,status:(String)->Unit) {
         val log=cwd.resolve("setup.log");val b=ProcessBuilder(argv).directory(cwd.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());b.environment().clear();b.environment().putAll(environment(cwd.resolve("setup-home"),Path.of(argv.first()).takeIf {it.fileName.toString().startsWith("node")} ?: Path.of("/usr/bin/node")))

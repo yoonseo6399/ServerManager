@@ -29,7 +29,7 @@ class FileSyncTest {
             manager.setFileSync(i.id,true);assertFalse(manager.instance(i.id).syncEnabled());assertTrue(ticket.isNotEmpty());assertEquals(0,starts)
             assertFailsWith<IllegalStateException>{manager.assignRunner(i.id,"other")}
             manager.remoteCommitted(i.id,"runner",ticket);assertTrue(manager.instance(i.id).syncEnabled());manager.assignRunner(i.id,"other");assertEquals("other",manager.instance(i.id).runnerId)
-        }finally{manager.shutdown();manager.root.resolve(i.id).toFile().deleteRecursively()}
+        }finally{manager.shutdown();manager.root.resolve(i.id).deleteTree()}
     }
     @Test fun `remote installation never runs central installer and local only stop releases lease without sync`() {
         val manager=ServerManager();val i=manager.create(CreateRequest("remote-install","21.1.249",freePort(),512))["config"] as Instance;var ticket=""
@@ -50,6 +50,6 @@ class FileSyncTest {
             manager.remoteInstallResult(i.id,"runner",ticket,true,"done");assertEquals("STOPPED",manager.runtime(i.id).state)
             manager.start(i.id);manager.remoteWorkerReady(i.id,"runner");assertEquals("TRANSFERRING",manager.runtime(i.id).state);manager.remoteState(i.id,"runner","RUNNING");manager.remoteState(i.id,"runner","SYNCING","종료 코드 0")
             manager.remoteExited(i.id,"runner",RunnerExitReport(0));manager.remoteWorkerReady(i.id,"runner");assertEquals("STOPPED",manager.runtime(i.id).state);assertFalse(manager.root.resolve(i.id).resolve("remote-lease").exists());assertTrue(manager.runtime(i.id).remoteWorkerReady);assertTrue(manager.runtime(i.id).remoteCloudReady)
-        }finally{manager.shutdown();manager.root.resolve(i.id).toFile().deleteRecursively()}
+        }finally{manager.shutdown();manager.root.resolve(i.id).deleteTree()}
     }
 }

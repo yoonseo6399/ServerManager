@@ -142,7 +142,7 @@ class ServerManagerTest {
         val deleted=mutableListOf<String>()
         try {repeat(60) {val id=instance(31002);manager.deleteInstance(id);deleted+=id}} finally {
             done.set(true);readers.forEach {it.join()}
-            archive.listDirectoryEntries().filter {folder->deleted.any {folder.name.startsWith(it)}}.forEach {it.toFile().deleteRecursively()}
+            archive.listDirectoryEntries().filter {folder->deleted.any {folder.name.startsWith(it)}}.forEach {it.deleteTree()}
         }
         assertEquals(emptyList(),failures.map {it.toString()}.distinct())
     }
@@ -158,6 +158,6 @@ class ServerManagerTest {
         assertTrue(manager.list().none { (it["config"] as Instance).id==id })
         val archive=Files.list(manager.root.resolve("deleted-instances")).use { paths->paths.filter { it.name.startsWith(id) }.findFirst().orElseThrow() }
         assertEquals("world data",archive.resolve("server/world/example.dat").readText())
-        archive.toFile().deleteRecursively()
+        archive.deleteTree()
     }
 }

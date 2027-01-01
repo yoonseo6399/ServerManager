@@ -19,7 +19,7 @@ class DamagedServerFilesTest {
     @TempDir lateinit var temp:Path
     private val managers=mutableListOf<ServerManager>()
     private val folders=mutableListOf<Path>()
-    @AfterEach fun cleanup(){managers.forEach {runCatching {it.shutdown()}};folders.forEach {it.toFile().deleteRecursively()}}
+    @AfterEach fun cleanup(){managers.forEach {runCatching {it.shutdown()}};folders.forEach {it.deleteTree()}}
     private fun manager()=ServerManager().also {managers.add(it)}
     private fun server(manager:ServerManager,name:String,port:Int)=(manager.create(CreateRequest(name,"21.1.252",port,512))["config"] as Instance).id.also {folders.add(manager.root.resolve(it))}
 

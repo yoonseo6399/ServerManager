@@ -61,7 +61,7 @@ class ServiceRestartTest {
             val process=mock(Process::class.java);`when`(process.isAlive).thenReturn(true)
             manager.runtime(id).state="RUNNING";manager.runtime(id).process=process
             assertEquals("LEGACY_GAME_RUNNING",desktop.serviceRestartStatus().reason);assertFails {desktop.requestServiceRestart()}
-        } finally {manager.runtime(id).process=null;manager.runtime(id).state="STOPPED";manager.root.resolve(id).toFile().deleteRecursively()}
+        } finally {manager.runtime(id).process=null;manager.runtime(id).state="STOPPED";manager.root.resolve(id).deleteTree()}
     }
     @Test fun `manager maintenance gate opens only after verified local handoff recovery`()=fixture {manager,desktop->
         val cfg=manager.create(CreateRequest("off-handoff-restart-fixture","21.1.264",freePort(),512,javaPath=fixtureJava))["config"] as Instance
@@ -86,7 +86,7 @@ class ServiceRestartTest {
             assertEquals("STOPPED",manager.runtime(id).state);assertFalse(base.resolve("remote-lease").exists())
             assertEquals("COMPLETE",manager.runtime(id).fileTransfer?.phase)
             assertTrue(desktop.updateDecision().apply);assertTrue(desktop.serviceRestartStatus().canRestart)
-        }finally{manager.root.resolve(id).toFile().deleteRecursively()}
+        }finally{manager.root.resolve(id).deleteTree()}
     }
 
 }
