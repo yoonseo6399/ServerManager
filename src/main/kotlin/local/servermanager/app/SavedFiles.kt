@@ -32,7 +32,7 @@ fun Path.deleteTree():Boolean {
     return complete
 }
 /**
- * Replaces a file in one step, so that a crash or a full disk leaves the old content instead of an empty file.
+ * Replaces a file in one step, so that a crash, a power failure or a full disk leaves the old content instead of an empty file.
  * Unlike [atomicText] it keeps the permissions of the file, and a linked file stays linked: only its target is replaced.
  */
 internal fun replaceFile(path:Path,write:(OutputStream)->Unit) {
@@ -40,8 +40,10 @@ internal fun replaceFile(path:Path,write:(OutputStream)->Unit) {
     val temporary=target.resolveSibling(".${target.name}-${UUID.randomUUID()}.tmp")
     try {
         temporary.outputStream(StandardOpenOption.CREATE_NEW).use(write)
+        flushFile(temporary) // before the permissions, which may not allow to write
         if(target.exists())runCatching {Files.setPosixFilePermissions(temporary,Files.getPosixFilePermissions(target))}
         Files.move(temporary,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+        target.parent?.let(::flushFolder)
     } finally {temporary.deleteIfExists()}
 }
 /**

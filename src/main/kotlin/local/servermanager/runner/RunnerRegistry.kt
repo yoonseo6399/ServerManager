@@ -10,8 +10,6 @@ import org.springframework.web.bind.annotation.*
 import org.springframework.web.server.ResponseStatusException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.KeyFactory
 import java.security.SecureRandom
@@ -63,7 +61,7 @@ class RunnerRegistry(private val manager:ServerManager,private val auth:AuthStor
         .joinToString("") { "%02x".format(it) }
     private fun persist() {
         val tmp=Files.createTempFile(directory,".devices-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-        try { tmp.writeBytes(mapper.writeValueAsBytes(devices));Files.move(tmp,file,ATOMIC_MOVE,REPLACE_EXISTING) }
+        try { tmp.writeBytes(mapper.writeValueAsBytes(devices));replaceDurably(tmp,file) }
         finally { tmp.deleteIfExists() }
     }
     @Synchronized fun enroll(userId:String,name:String):String {

@@ -239,7 +239,7 @@ class ServerManager {
         val file = root.resolve(i.id).resolve("instance.json")
         val tmp = file.resolveSibling("instance.json.tmp")
         tmp.writeText(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(i))
-        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        replaceDurably(tmp,file)
     }
     fun <T> withRemoteFiles(id:String,write:Boolean=true,stopped:Boolean=false,action:()->T):T {
         val r=runtime(id)
@@ -959,11 +959,23 @@ class ServerManager {
             notifyRemoteExit(id,exit," 종료는 확인됐으며 파일 동기화는 별도로 진행합니다.",if(!requested)r.exitError else null)
         }
     }
-    fun remoteStartFailed(id:String,runnerId:String,detail:String?) {
+    /** Runs that this runner was asked for and whose outcome is not known after the connection was gone, with their tokens. */
+    fun unresolvedRuns(runnerId:String):Map<String,String?> = instances.values.filter {it.runnerId==runnerId}.mapNotNull {i->
+        val r=runtime(i.id);synchronized(r) {
+            if(r.state=="UNKNOWN" && leasedTo(i.id,runnerId) && !folderImportMarker(i.id).exists() && !root.resolve(i.id).resolve("remote-install.pending").exists())i.id to runToken(i.id) else null
+        }
+    }.toMap()
+    private fun leasedTo(id:String,runnerId:String)=root.resolve(id).resolve("remote-lease").takeIf {it.isRegularFile(LinkOption.NOFOLLOW_LINKS)}?.readText()==runnerId
+    private fun runToken(id:String)=root.resolve(id).resolve("remote-run").takeIf {it.exists()}?.readText()
+    /** [answered]: the runner was asked about the run with this [token] and has no trace of it. */
+    fun remoteStartFailed(id:String,runnerId:String,detail:String?,answered:Boolean=false,token:String?=null) {
         val i=instance(id);if(i.runnerId!=runnerId)return
         val r=runtime(id)
         synchronized(r) {
-            if(r.state!="TRANSFERRING" || r.remotePid!=null)return
+            val unresolved=answered && r.state=="UNKNOWN" && leasedTo(id,runnerId) && !folderImportMarker(id).exists() &&
+                runToken(id)==token && !root.resolve(id).resolve("remote-exit.json").exists()
+            if(!unresolved && (r.state!="TRANSFERRING" || r.remotePid!=null))return
+            r.remotePid=null
             root.resolve(id).resolve("remote-lease").deleteIfExists()
             root.resolve(id).resolve("remote-run").deleteIfExists()
             r.state="FAILED";r.remoteRestartRequested=false
@@ -1241,7 +1253,7 @@ class ServerManager {
                 }
                 beforeCommit()
                 if(p.exists()) {val backup=root.resolve(id).resolve("backups").resolve(UUID.randomUUID().toString()+"-"+p.name);backup.parent.createDirectories();Files.copy(p,backup)}
-                Files.move(tmp,p,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE)
+                replaceDurably(tmp,p)
             } finally {tmp.deleteIfExists()}
         }
     }

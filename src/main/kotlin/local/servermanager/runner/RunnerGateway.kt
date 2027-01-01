@@ -233,6 +233,8 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
         tokens[id]=token
         registry.seen(id,registry.device(id)?.version ?: "unknown")
         send(id,RunnerMessage("session",token=token))
+        // Runners up to 0.7.0-beta.69 ignore this question.
+        manager.unresolvedRuns(id).forEach {(instance,run)->send(id,RunnerMessage("run-check",instance,token=run))}
     }
     override fun handleTextMessage(session:WebSocketSession,message:TextMessage) {
         val id=session.attributes["runnerId"] as? String ?: return
@@ -346,7 +348,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
                 registry.seen(id,event.version?.take(80) ?: "unknown")
                 val instanceId=event.instanceId ?: return
                 if(manager.instance(instanceId).runnerId!=id) return
-                if(event.state=="START_FAILED") manager.remoteStartFailed(instanceId,id,event.detail)
+                if(event.state=="START_FAILED") manager.remoteStartFailed(instanceId,id,event.detail,answered=event.token!=null,token=event.token?.ifEmpty {null})
                 else if(event.state=="STOPPED") manager.remoteWorkerReady(instanceId,id)
                 else event.state?.let { manager.remoteState(instanceId,id,it,event.detail) }
                 manager.remoteMetrics(instanceId,id,event.pid,event.cpuPercent,event.rssMb,event.uptimeSeconds,event.playerCount,event.players)

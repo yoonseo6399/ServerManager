@@ -20,7 +20,7 @@ class StartupSettings(private val home:Path,private val app:Path?,private val da
             val temp=Files.createTempFile(file.parent,"servermanager-",".plist")
             try {
                 temp.writeText(plist(launcher()!!,data));Files.setPosixFilePermissions(temp,PosixFilePermissions.fromString("rw-------"))
-                Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+                replaceDurably(temp,file)
             } finally { temp.deleteIfExists() }
         } else file.deleteIfExists()
         return status()

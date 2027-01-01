@@ -12,8 +12,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -83,7 +81,7 @@ class DirectRelayStore(private val directory:Path) {
         val tmp=Files.createTempFile(directory,".direct-relay-",".tmp")
         // Keep the old settings schema readable by Beta13 rollback. The optional feature marker is revision-bound;
         // a torn write or settings changed by an older version disables UDP rather than inventing permission.
-        try {atomicText(voiceFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"routes" to next.config.voicechat)));atomicText(udpFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"enabled" to next.config.sableUdpEnabled)));atomicText(modesFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"modes" to next.config.runnerModes)));tmp.writeBytes(mapper.writeValueAsBytes(next.copy(config=next.config.copy(sableUdpEnabled=false,voicechat=emptyList(),runnerModes=emptyMap()))));Files.move(tmp,file,ATOMIC_MOVE,REPLACE_EXISTING)} finally {tmp.deleteIfExists()}
+        try {atomicText(voiceFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"routes" to next.config.voicechat)));atomicText(udpFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"enabled" to next.config.sableUdpEnabled)));atomicText(modesFile,mapper.writeValueAsString(mapOf("revision" to next.revision,"modes" to next.config.runnerModes)));tmp.writeBytes(mapper.writeValueAsBytes(next.copy(config=next.config.copy(sableUdpEnabled=false,voicechat=emptyList(),runnerModes=emptyMap()))));replaceDurably(tmp,file)} finally {tmp.deleteIfExists()}
         disk=next
     }
 }

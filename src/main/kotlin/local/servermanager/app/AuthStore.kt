@@ -52,7 +52,7 @@ class AuthStore(val directory:Path):CredentialRepository,AutoCloseable {
     private fun hash(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
     private fun persist() {
         val tmp=Files.createTempFile(directory,"auth-",".tmp")
-        try { Files.setPosixFilePermissions(tmp,PosixFilePermissions.fromString("rw-------"));tmp.writeText(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(data));Files.move(tmp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING) } finally { tmp.deleteIfExists() }
+        try { Files.setPosixFilePermissions(tmp,PosixFilePermissions.fromString("rw-------"));tmp.writeText(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(data));replaceDurably(tmp,file) } finally { tmp.deleteIfExists() }
     }
     private fun issueSetup(owner:Account) {
         val value=token()

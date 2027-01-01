@@ -21,7 +21,7 @@ import kotlin.concurrent.read
 import kotlin.concurrent.thread
 import kotlin.io.path.*
 
-fun atomicText(path:Path,text:String) { path.parent.createDirectories();val tmp=Files.createTempFile(path.parent,"write-",".tmp");try{tmp.writeText(text);Files.move(tmp,path,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)}finally{tmp.deleteIfExists()} }
+fun atomicText(path:Path,text:String) { path.parent.createDirectories();val tmp=Files.createTempFile(path.parent,"write-",".tmp");try{tmp.writeText(text);replaceDurably(tmp,path)}finally{tmp.deleteIfExists()} }
 fun validateProfileDirectory(value:String):Path {
     val path=Path.of(value);require(path.isAbsolute) { "절대 경로를 입력하세요" };path.createDirectories();val real=path.toRealPath()
     Files.list(real).use { paths->paths.forEach { entry->require(entry.name.startsWith(".") || entry.name in setOf("security","imports","deleted-instances","neoforge-versions.json") || (entry.isDirectory() && entry.resolve("instance.json").exists())) { "빈 폴더 또는 기존 Server Manager 프로필 폴더를 지정하세요" } } }

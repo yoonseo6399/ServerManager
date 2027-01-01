@@ -4,8 +4,6 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
 import java.time.Instant
 import java.util.Base64
@@ -65,7 +63,7 @@ class RelayConsentStore(private val home:Path,private val env:(String)->String?=
         try {
             tmp.writeBytes(mapper.writeValueAsBytes(state))
             if(!System.getProperty("os.name").startsWith("Windows"))Files.setPosixFilePermissions(tmp,PosixFilePermissions.fromString("rw-------"))
-            Files.move(tmp,file,ATOMIC_MOVE,REPLACE_EXISTING)
+            replaceDurably(tmp,file)
         } finally {tmp.deleteIfExists()}
         return state
     }

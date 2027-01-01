@@ -167,6 +167,14 @@ export class World {
   await expect.poll(()=>alive(game)).toBe(false);await meanwhile();
   this.off=false;await this.startRunner();return game;
  }
+ /** The runner stands still when the start is pressed and loses its power before it has read the request. Nothing of it is noted there. */
+ async powerOffBeforeStart(){
+  const host=JSON.parse(readFileSync(this.runnerHome+'/host/endpoint.json','utf8')).pid as number,layer=this.runnerPid;
+  execFileSync('/bin/kill',['-STOP',String(layer)]);
+  await this.page.getByRole('button',{name:'시작',exact:true}).click();await expect.poll(async()=>(await this.state()).state).toBe('TRANSFERRING');
+  this.off=true;const ended=new Promise(resolve=>this.runner!.once('exit',resolve));
+  execFileSync('/bin/kill',['-KILL',...[this.runner!.pid!,host,layer].map(String)]);await ended;this.off=false;await this.startRunner();
+ }
  get managerPid(){return childOf(this.manager);}
  get runnerPid(){return childOf(this.runner);}
  async stopManager(){await this.stop(this.manager);}

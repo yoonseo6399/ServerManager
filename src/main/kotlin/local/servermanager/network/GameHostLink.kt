@@ -3,8 +3,6 @@ package local.servermanager
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.time.Instant
 import kotlin.io.path.*
 
@@ -24,7 +22,7 @@ class HostModeStore(private val home:Path,private val env:(String)->String?={Sys
     @Synchronized private fun write(state:HostModeState):HostModeState {
         home.createDirectories()
         val tmp=Files.createTempFile(home,".host-mode-",".tmp")
-        try {tmp.writeText(mapper.writeValueAsString(state));Files.move(tmp,file,ATOMIC_MOVE,REPLACE_EXISTING)} finally {tmp.deleteIfExists()}
+        try {tmp.writeText(mapper.writeValueAsString(state));replaceDurably(tmp,file)} finally {tmp.deleteIfExists()}
         return state
     }
     /** The operator can pin the old layout (`SERVER_MANAGER_GAME_HOST=off`); that is reported, never silent. */

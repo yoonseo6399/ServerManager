@@ -39,6 +39,6 @@ class AgentApiKeyStore(private val directory:Path,private val provider:String="G
     }
     private fun write(path:Path,bytes:ByteArray) {
         val temp=Files.createTempFile(directory,".agent-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-        try {temp.writeBytes(bytes);Files.move(temp,path,ATOMIC_MOVE,REPLACE_EXISTING)} finally {temp.deleteIfExists()}
+        try {temp.writeBytes(bytes);replaceDurably(temp,path)} finally {temp.deleteIfExists()}
     }
 }

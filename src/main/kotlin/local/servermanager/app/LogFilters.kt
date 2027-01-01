@@ -54,7 +54,7 @@ class LogFilterStore(private val root:Path) {
         p.parent.createDirectories();root.createDirectories()
         Files.setPosixFilePermissions(root,PosixFilePermissions.fromString("rwx------"));Files.setPosixFilePermissions(p.parent,PosixFilePermissions.fromString("rwx------"))
         val tmp=Files.createTempFile(p.parent,".filters-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-        try {tmp.writeBytes(bytes);Files.move(tmp,p,java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)} finally {tmp.deleteIfExists()}
+        try {tmp.writeBytes(bytes);replaceDurably(tmp,p)} finally {tmp.deleteIfExists()}
         return next
     }
 }

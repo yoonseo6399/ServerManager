@@ -61,6 +61,7 @@ class LostExitRecordTest {
         var host=GameHostService(home,"fixture").also {assertTrue(it.start())}
         private var linked:HostedGames?=null
         private var agent:RunnerAgent?=null
+        val running get()=agent
         init {
             val device=RunnerDevice("runner","fixture","MAC","user","key","now",allowedInstanceIds=setOf(id))
             `when`(registry.active("runner")).thenReturn(device)
@@ -234,4 +235,73 @@ class LostExitRecordTest {
             w.leave();w.startsAgain()
         }
     }
+    // ---- Records that a power failure left empty or half written ----
+    /** As if the computer was started after this marker was written: no process that is alive now can be the one it stood for. */
+    private fun World.emptied(name:String,content:String="") {file(name).writeText(content);file(name).setLastModifiedTime(FileTime.fromMillis(1_000))}
+    @Test fun `records emptied by a power failure block neither the files nor the next start`() {
+        for(sync in listOf(true,false))for(content in listOf("","\u0000\u0000\u0000"))World().use {w->
+            if(!sync){w.manager.setFileSync(w.id,false);w.controller()}
+            val played=w.play().let {row->w.world.readText().also {w.endUnseen(row,hostSaw=false)}}
+            w.emptied("dirty",content);w.emptied("exit.json",content);if(sync)w.emptied("upload.pending",content)
+            w.runner();await("the stop is handed over, sync $sync: ${w.sent.takeLast(4)}"){w.upload();!w.file("dirty").exists() && !w.profile.resolve("remote-lease").exists() && !w.manager.backgroundPending(w.id)}
+            assertEquals(played,w.world.readText());if(sync)assertEquals(played,w.central())
+            assertEquals(content,w.file("exit.json.damaged").readText());w.leave();w.startsAgain()
+        }
+    }
+    @Test fun `a marker without its process does not hide a game that is still running`() {World().use {w->
+        val row=w.play();w.emptied("dirty");w.runner();w.upload()
+        assertTrue(w.file("dirty").exists());assertTrue(w.profile.resolve("remote-lease").exists());assertTrue(ProcessHandle.of(row.pid).get().isAlive)
+    }}
+    @Test fun `a marker without its process waits while an older program could be the game`() {World().use {w->
+        w.endUnseen(w.play(),hostSaw=false)
+        val other=ProcessBuilder(javaBinary,"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",temp.resolve("other").createDirectories().toString()).redirectErrorStream(true).redirectOutput(temp.resolve("other.log").toFile()).start()
+        try {
+            w.file("dirty").writeText("");w.runner();w.upload()
+            assertTrue(w.file("dirty").exists());assertTrue(w.profile.resolve("remote-lease").exists())
+        } finally {other.destroyForcibly().waitFor()}
+    }}
+    @Test fun `a marker without its process takes it from the exit that the host still keeps`() {World().use {w->
+        val row=w.play();w.endUnseen(row);w.emptied("dirty");w.runner()
+        await("the files arrive: ${w.sent.takeLast(4)}"){w.upload();w.central()==w.world.readText() && !w.profile.resolve("remote-lease").exists() && !w.manager.backgroundPending(w.id)}
+        assertFalse(w.kept());w.leave();w.startsAgain()
+    }}
+    @Test fun `a lost confirmation of a local stop is made again`() {World().use {w->
+        w.manager.setFileSync(w.id,false);w.controller();val row=w.play();w.endUnseen(row);w.runner()
+        // The manager has the report and the marker is deleted; the last answer never came.
+        w.once["local-stop-confirmed"]=500;w.upload();assertFalse(w.file("dirty").exists());assertTrue(w.profile.resolve("remote-lease").exists())
+        w.emptied("local-stop.ack-pending.json");w.upload()
+        assertFalse(w.file("local-stop.ack-pending.json").exists(),w.sent.takeLast(4).toString());assertFalse(w.profile.resolve("remote-lease").exists());assertEquals("STOPPED",w.manager.runtime(w.id).state)
+        w.leave();w.startsAgain()
+    }}
+    // ---- A start that was cut off before there was a game ----
+    private fun World.ask(token:String?):RunnerMessage? {
+        val before=sent.size
+        RunnerAgent::class.java.getDeclaredMethod("answerRunCheck",String::class.java,String::class.java).also {it.isAccessible=true}.invoke(running!!,id,token)
+        return sent.drop(before).singleOrNull {it.type=="state" && it.state=="START_FAILED"}
+    }
+    private fun World.answer(message:RunnerMessage)=manager.remoteStartFailed(id,"runner",message.detail,answered=true,token=message.token?.ifEmpty {null})
+    @Test fun `a start that was cut off while it was prepared can be repeated`() {World().use {w->
+        w.world.writeText("here");w.manager.start(w.id);val run=w.profile.resolve("remote-run").readText();assertTrue(w.manager.unresolvedRuns("runner").isEmpty())
+        w.manager.remoteDisconnected("runner");w.runner()
+        assertEquals(mapOf<String,String?>(w.id to run),w.manager.unresolvedRuns("runner"));assertTrue(w.manager.unresolvedRuns("another").isEmpty());assertFails {w.manager.start(w.id)}
+        val answer=assertNotNull(w.ask(run))
+        // An answer about another run, or one that nobody asked for, changes nothing.
+        w.answer(answer.copy(token=UUID.randomUUID().toString()));w.manager.remoteStartFailed(w.id,"runner","late");assertTrue(w.profile.resolve("remote-lease").exists())
+        w.answer(answer);assertEquals("FAILED",w.manager.runtime(w.id).state);assertFalse(w.profile.resolve("remote-lease").exists());assertFalse(w.profile.resolve("remote-run").exists())
+        w.leave();w.startsAgain()
+    }}
+    @Test fun `a run that left any trace is never called not started`() {World().use {w->
+        val row=w.play();w.manager.remoteDisconnected("runner");w.runner();val run=w.profile.resolve("remote-run").readText()
+        assertNull(w.ask(run)) // its marker
+        val marker=w.file("dirty").readText();w.file("dirty").deleteExisting();assertNull(w.ask(run)) // its process
+        ProcessHandle.of(row.pid).get().destroyForcibly();await("the host noted the end") {w.host.statuses().single().exitCode!=null};assertNull(w.ask(run)) // its exit
+        w.file("dirty").writeText(marker)
+    }}
+    @Test fun `a power failure between the marker and the process is handed over like a run`() {World().use {w->
+        w.manager.start(w.id);w.file("instance.json").writeText(mapper.writeValueAsString(w.manager.instance(w.id).copy(runToken=w.profile.resolve("remote-run").readText())))
+        w.world.writeText("here");w.emptied("dirty","starting");w.manager.remoteDisconnected("runner");w.runner()
+        assertNull(w.ask(w.profile.resolve("remote-run").readText()))
+        await("the files arrive: ${w.sent.takeLast(4)}"){w.upload();w.central()=="here" && !w.profile.resolve("remote-lease").exists() && !w.manager.backgroundPending(w.id)}
+        assertFalse(w.file("dirty").exists());w.leave();w.startsAgain()
+    }}
 }

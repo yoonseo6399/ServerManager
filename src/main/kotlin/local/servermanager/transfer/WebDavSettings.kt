@@ -10,8 +10,6 @@ import org.springframework.web.server.ResponseStatusException
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
 import java.util.Base64
@@ -72,7 +70,7 @@ class WebDavSettings(manager:ServerManager) {
     }
     private fun writePrivate(path:Path,bytes:ByteArray) {
         val tmp=Files.createTempFile(directory,".webdav-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-        try { tmp.writeBytes(bytes);Files.move(tmp,path,ATOMIC_MOVE,REPLACE_EXISTING) } finally { tmp.deleteIfExists() }
+        try { tmp.writeBytes(bytes);replaceDurably(tmp,path) } finally { tmp.deleteIfExists() }
     }
 }
 

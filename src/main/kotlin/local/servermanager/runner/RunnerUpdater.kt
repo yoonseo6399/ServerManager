@@ -7,8 +7,6 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.*
@@ -110,7 +108,7 @@ class RunnerUpdater(private val home:Path,private val current:String,
                     } }
                     publish(RunnerUpdateStatus("VERIFYING",version,limit,limit))
                     require(SignedUpdates.validFile(temp,properties)) { "실행기 업데이트 해시 불일치" }
-                    Files.move(temp,jar,ATOMIC_MOVE,REPLACE_EXISTING)
+                    replaceDurably(temp,jar)
                 } finally { temp.deleteIfExists() }
             }
             check(UpdatePackageVerifier.verify(manifest,signature,jar,key,version,current,allowRollback && rollbackSupported) is UpdatePackageVerifier.Result.Ok) {"실행기 업데이트 호환성 검증 실패"}
@@ -128,7 +126,7 @@ class RunnerUpdater(private val home:Path,private val current:String,
     }
     private fun atomicBytes(path:Path,bytes:ByteArray) {
         val temp=Files.createTempFile(path.parent,".metadata-",".part")
-        try {temp.writeBytes(bytes);Files.move(temp,path,ATOMIC_MOVE,REPLACE_EXISTING)}finally{temp.deleteIfExists()}
+        try {temp.writeBytes(bytes);replaceDurably(temp,path)}finally{temp.deleteIfExists()}
     }
     private fun response(uri:URI):HttpResponse<java.io.InputStream> {
         var next=uri

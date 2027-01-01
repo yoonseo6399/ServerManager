@@ -43,7 +43,7 @@ class GoogleSecretStore(private val root:Path) {
         val iv=ByteArray(12).also {SecureRandom().nextBytes(it)};val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE,SecretKeySpec(key.readBytes(),"AES"),GCMParameterSpec(128,iv))
         val tmp=java.nio.file.Files.createTempFile(root,".google-",".tmp",java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")))
-        try {tmp.writeBytes(iv+cipher.doFinal(value.toByteArray()));java.nio.file.Files.move(tmp,path,java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)}finally{tmp.deleteIfExists()}
+        try {tmp.writeBytes(iv+cipher.doFinal(value.toByteArray()));replaceDurably(tmp,path)}finally{tmp.deleteIfExists()}
     }
     @Synchronized fun remove(id:String){file(id).deleteIfExists()}
 }

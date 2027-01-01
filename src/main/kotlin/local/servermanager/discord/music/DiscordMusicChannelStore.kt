@@ -4,8 +4,6 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readText
@@ -53,7 +51,7 @@ class DiscordMusicChannelStore(private val directory:Path) {
         val temp=Files.createTempFile(directory,".music-channels-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         try {
             temp.writeBytes(mapper.writeValueAsBytes(records))
-            Files.move(temp,path,ATOMIC_MOVE,REPLACE_EXISTING)
+            replaceDurably(temp,path)
             Files.setPosixFilePermissions(path,PosixFilePermissions.fromString("rw-------"))
         } finally { Files.deleteIfExists(temp) }
     }

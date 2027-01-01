@@ -15,8 +15,6 @@ import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
@@ -136,7 +134,7 @@ class GameHostService(private val home:Path,private val version:String,private v
         try {
             tmp.writeBytes(mapper.writeValueAsBytes(endpoint()))
             runCatching {Files.setPosixFilePermissions(tmp,PosixFilePermissions.fromString("rw-------"))}
-            Files.move(tmp,endpointFile,ATOMIC_MOVE,REPLACE_EXISTING)
+            replaceDurably(tmp,endpointFile)
         } finally {tmp.deleteIfExists()}
     }
     /** After a host restart the previous Process handles are gone. A still-alive game is reported as unmanaged and never duplicated. */
@@ -151,7 +149,7 @@ class GameHostService(private val home:Path,private val version:String,private v
     @Synchronized private fun persist() {
         val body=PersistedHost(games.values.map {PersistedInstance(it.id,it.pid,it.startMillis,it.exitCode,it.exitAcked)})
         val tmp=Files.createTempFile(dir,".state-",".tmp")
-        try {tmp.writeBytes(mapper.writeValueAsBytes(body));Files.move(tmp,stateFile,ATOMIC_MOVE,REPLACE_EXISTING)} finally {tmp.deleteIfExists()}
+        try {tmp.writeBytes(mapper.writeValueAsBytes(body));replaceDurably(tmp,stateFile)} finally {tmp.deleteIfExists()}
     }
     private fun acceptLoop() {
         while(true) {

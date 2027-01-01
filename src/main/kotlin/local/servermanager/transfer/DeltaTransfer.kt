@@ -106,6 +106,8 @@ object DeltaTransfer {
         require(!Files.isSymbolicLink(history) && Files.getFileStore(base)==Files.getFileStore(history) && Files.getFileStore(base)==Files.getFileStore(incoming)) {"전송 작업 폴더는 서버와 같은 볼륨에 있어야 합니다"}
         val folder=history.resolve("delta-${UUID.randomUUID()}").also {it.createDirectory()}
         val record=DeltaJournal(base=base.toRealPath().toString(),before=before,after=after)
+        // After the receipt the runner deletes its copy, so the received files have to outlast a power failure from here on.
+        flushFiles(uploads.keys.map {safe(incoming,it)})
         journal(folder,record)
         try {
             removed(before,after).sorted().forEach {relative->

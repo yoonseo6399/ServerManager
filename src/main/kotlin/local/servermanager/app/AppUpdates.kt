@@ -139,7 +139,7 @@ class AppUpdates(private val desktop:DesktopLifecycle) {
             val target=dir.resolve(p.getProperty("file"))
             if(!SignedUpdates.validFile(target,p)){
                 val tmp=Files.createTempFile(dir,"download-",".part")
-                try { desktop.updates.update(UpdateComponents.MANAGER_APP,current,version,"DOWNLOADING");download(URI(base+p.getProperty("file")),tmp,p.getProperty("size").toLong());desktop.updates.update(UpdateComponents.MANAGER_APP,current,version,"VERIFYING",message="다운로드 파일 무결성을 확인합니다");require(SignedUpdates.validFile(tmp,p)) { "업데이트 파일 무결성 검증 실패" };Files.move(tmp,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING) }finally{tmp.deleteIfExists()}
+                try { desktop.updates.update(UpdateComponents.MANAGER_APP,current,version,"DOWNLOADING");download(URI(base+p.getProperty("file")),tmp,p.getProperty("size").toLong());desktop.updates.update(UpdateComponents.MANAGER_APP,current,version,"VERIFYING",message="다운로드 파일 무결성을 확인합니다");require(SignedUpdates.validFile(tmp,p)) { "업데이트 파일 무결성 검증 실패" };replaceDurably(tmp,target) }finally{tmp.deleteIfExists()}
             }
             check(UpdatePackageVerifier.verify(manifest,signature,target,key,version,current,allowRollback && rollbackSupported) is UpdatePackageVerifier.Result.Ok) {"업데이트 호환성 매니페스트를 확인할 수 없습니다"}
             Files.write(dir.resolve("update.properties"),manifest);Files.write(dir.resolve("update.sig"),signature)

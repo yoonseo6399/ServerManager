@@ -10,8 +10,6 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -154,7 +152,7 @@ class WebDavSync(private val manager:ServerManager,private val settings:WebDavSe
             try {
                 client.download("instances/$id/objects/${file.sha256}",temp)
                 check(Files.size(temp)==file.size && FileInventory.digest(temp)==file.sha256) { "복원 파일 해시가 다릅니다" }
-                Files.move(temp,path,ATOMIC_MOVE,REPLACE_EXISTING)
+                replaceDurably(temp,path)
             } finally { temp.deleteIfExists() }
         }
         return manifest
@@ -164,7 +162,7 @@ class WebDavSync(private val manager:ServerManager,private val settings:WebDavSe
     private fun writeState(id:String,generation:String) {
         val path=stateFile(id)
         val tmp=Files.createTempFile(path.parent,".sync-",".tmp")
-        try { tmp.writeText(generation+"\n");Files.move(tmp,path,ATOMIC_MOVE,REPLACE_EXISTING) } finally { tmp.deleteIfExists() }
+        try { tmp.writeText(generation+"\n");replaceDurably(tmp,path) } finally { tmp.deleteIfExists() }
     }
     /** An upload that is cut off here changes nothing in the cloud: the manifest is written last. */
     @PreDestroy fun close() { subscription.close();executor.shutdownNow() }

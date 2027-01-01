@@ -3,8 +3,6 @@ package local.servermanager
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.time.Instant
 import kotlin.io.path.*
 
@@ -95,7 +93,7 @@ class UpdateCoordinator(private val home:Path,private val clock:()->Instant={Ins
     }
     private fun persist() {
         val tmp=Files.createTempFile(dir,".components-",".tmp")
-        try {tmp.writeText(mapper.writeValueAsString(components.values.toList()));Files.move(tmp,stateFile,ATOMIC_MOVE,REPLACE_EXISTING)} finally {tmp.deleteIfExists()}
+        try {tmp.writeText(mapper.writeValueAsString(components.values.toList()));replaceDurably(tmp,stateFile)} finally {tmp.deleteIfExists()}
     }
     @Synchronized fun snapshot(hostMode:HostModeState?=null)=UpdateDetail(UpdateComponents.all.map {components[it] ?: ComponentUpdate(it,"unknown",null)},log.toList(),hostMode)
     @Synchronized fun logSince(after:Long)=log.filter {it.seq>after}
@@ -177,7 +175,7 @@ class ActivationGuard(private val home:Path) {
     /** [startedMillis] is 0 in journals written before beta.54; those keep the old rollback-on-mismatch behaviour. */
     data class Pending(val component:String,val from:String,val to:String,val attempts:Int,val deadlineMillis:Long,val startedMillis:Long=0)
     private fun text(path:Path)=path.takeIf {it.exists()}?.readText()?.trim()
-    private fun atomic(path:Path,value:String){path.parent.createDirectories();val t=Files.createTempFile(path.parent,".w-",".tmp");try {t.writeText(value);Files.move(t,path,ATOMIC_MOVE,REPLACE_EXISTING)} finally {t.deleteIfExists()}}
+    private fun atomic(path:Path,value:String){path.parent.createDirectories();val t=Files.createTempFile(path.parent,".w-",".tmp");try {t.writeText(value);replaceDurably(t,path)} finally {t.deleteIfExists()}}
     fun begin(component:String,from:String,to:String,deadlineMillis:Long,now:Long=System.currentTimeMillis()) {
         // active.txt/previous.txt belong to the supervisor (RunnerBootstrap); this journal only records what must be confirmed.
         atomic(pending,mapper.writeValueAsString(Pending(component,from,to,(read()?.takeIf {it.to==to}?.attempts ?: 0)+1,now+deadlineMillis,now)))

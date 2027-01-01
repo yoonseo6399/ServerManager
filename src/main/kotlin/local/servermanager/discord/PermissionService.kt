@@ -4,8 +4,6 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.*
 
@@ -158,6 +156,6 @@ class PermissionService(private val directory:Path,private val clock:()->Long = 
         val temp=Files.createTempFile(directory,path.fileName.toString(),".tmp")
         temp.writeText(text)
         runCatching {Files.setPosixFilePermissions(temp,PosixFilePermissions.fromString("rw-------"))}
-        Files.move(temp,path,ATOMIC_MOVE,REPLACE_EXISTING)
+        replaceDurably(temp,path)
     }
 }

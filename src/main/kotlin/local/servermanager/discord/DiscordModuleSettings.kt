@@ -35,7 +35,7 @@ class DiscordModuleSettings(private val directory:Path) {
         val tmp=Files.createTempFile(directory,"modules-",".tmp")
         try {
             Files.setPosixFilePermissions(tmp,PosixFilePermissions.fromString("rw-------"))
-            tmp.writeText(mapper.writeValueAsString(next));Files.move(tmp,file,ATOMIC_MOVE,REPLACE_EXISTING)
+            tmp.writeText(mapper.writeValueAsString(next));replaceDurably(tmp,file)
         }finally {Files.deleteIfExists(tmp)}
         state=next;warning="";return next
     }

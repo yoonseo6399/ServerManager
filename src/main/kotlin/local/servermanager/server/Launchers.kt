@@ -100,7 +100,7 @@ open class LauncherDownloads {
             } }
             require(size==null || size==total) { "런처 다운로드 크기가 일치하지 않습니다" }
             require(hash.digest().joinToString(""){"%02x".format(it)}.equals(expected,true)) { "런처 다운로드 해시 불일치" }
-            Files.move(tmp,target,ATOMIC_MOVE,REPLACE_EXISTING)
+            replaceDurably(tmp,target)
         } finally { tmp.deleteIfExists() }
     }
 }
@@ -124,7 +124,7 @@ class LauncherCatalog(private val directory:Path,private val fetch:(String)->Str
             val result=VersionListing(load().distinct(),Instant.now().toString())
             require(result.versions.isNotEmpty()) { "이 조합의 공식 버전이 없습니다" }
             entries[key]=result
-            runCatching { directory.createDirectories();val temp=Files.createTempFile(directory,".catalog-",".tmp");try {temp.writeText(mapper.writeValueAsString(result));Files.move(temp,file,ATOMIC_MOVE,REPLACE_EXISTING)} finally {temp.deleteIfExists()} }
+            runCatching { directory.createDirectories();val temp=Files.createTempFile(directory,".catalog-",".tmp");try {temp.writeText(mapper.writeValueAsString(result));replaceDurably(temp,file)} finally {temp.deleteIfExists()} }
             result
         } catch(e:Exception) {
             cached?.copy(stale=true,warning="공식 조회 실패로 저장된 목록을 사용합니다: ${e.message}") ?: throw IllegalStateException("공식 버전을 가져오지 못했습니다: ${e.message}")
@@ -196,7 +196,7 @@ class LauncherInstaller(private val catalog:LauncherCatalog,private val download
         val tmp=Files.createTempFile(server,".runtime-",".tmp")
         try {
             tmp.writeBytes(mapper.writeValueAsBytes(mapOf("loader" to i.loader,"minecraft" to i.minecraft,"loaderVersion" to i.loaderVersion,"requiredJava" to requiredJava)))
-            Files.move(tmp,server.resolve("server-manager-runtime.json"),ATOMIC_MOVE,REPLACE_EXISTING)
+            replaceDurably(tmp,server.resolve("server-manager-runtime.json"))
         } finally { tmp.deleteIfExists() }
     }
     private fun digest(path:Path,algorithm:String):String {

@@ -21,7 +21,9 @@ class RunnerFolders(private val home:Path) {
     }
     fun custom(id:String)=config(id)!=null
     fun directory(id:String):Path {
-        val stored=config(id)?.getProperty("path") ?: return home.resolve("instances/$id/server")
+        val saved=config(id) ?: return home.resolve("instances/$id/server")
+        // Falling back to the other folder here would run and hand over an empty server in the place of the registered one.
+        val stored=requireNotNull(saved.getProperty("path")?.takeIf {it.isNotBlank()}) {"등록한 서버 폴더의 기록이 손상됐습니다. 서버 파일은 그대로입니다. 실행기 설치 창에서 폴더를 다시 등록하세요"}
         val path=Path.of(stored).toAbsolutePath().normalize()
         require(path.isDirectory() && !Files.isSymbolicLink(path) && path.toRealPath()==path) { "등록한 서버 폴더가 이동됐거나 링크로 바뀌었습니다. 실행기에서 경로를 다시 등록하세요" }
         val profile=if(home.exists())home.toRealPath() else home.toAbsolutePath().normalize()
@@ -34,7 +36,7 @@ class RunnerFolders(private val home:Path) {
         properties.setProperty("initial","false")
         properties.setProperty("fingerprint",fingerprint(manifest))
         val file=settings(id);val temp=Files.createTempFile(file.parent,".folder-",".tmp")
-        try {temp.outputStream().use {properties.store(it,"Local server folder")};Files.move(temp,file,java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)}
+        try {temp.outputStream().use {properties.store(it,"Local server folder")};replaceDurably(temp,file)}
         finally {temp.deleteIfExists()}
     }
     fun transferHistory(id:String):Path = if(custom(id)) directory(id).resolveSibling(".servermanager-history-$id")
@@ -48,6 +50,17 @@ class RunnerFolders(private val home:Path) {
         require(base.resolve("server.properties").isRegularFile()) { "server.properties가 있는 실제 마크 서버 폴더를 선택하세요" }
         val (files,dirs)=FileInventory.collectCached(base,onProgress=onProgress) // Reject links/special files before any pull, replacement or start.
         if(!initial(id)) check(config(id)!!.getProperty("fingerprint")==fingerprint(RunnerFileManifest(files,dirs))) { "원래 폴더에 외부 변경이 있습니다. 자동 덮어쓰기를 중단했습니다. 실행기 설치 창에서 폴더를 다시 등록하면 로컬 파일을 원본으로 사용합니다" }
+    }
+    /** Whether nobody holds the world. A folder without a readable world has nothing that could be held. */
+    fun worldFree(id:String):Boolean {
+        val base=directory(id);val settings=base.resolve("server.properties")
+        val world=if(settings.isRegularFile())Properties().apply {settings.inputStream().use {load(it)}}.getProperty("level-name","world") else "world"
+        val lock=FileInventory.safePath(base,"$world/session.lock")
+        if(!lock.exists())return true
+        return FileChannel.open(lock,READ,WRITE).use {channel->
+            val held=try {channel.tryLock()} catch(_:java.nio.channels.OverlappingFileLockException){null}
+            held?.use {true} ?: false
+        }
     }
     fun checkWorldStopped(id:String) {
         val base=directory(id)
@@ -86,7 +99,7 @@ class RunnerFolders(private val home:Path) {
         node.put("loader",instance.loader).put("minecraft",instance.minecraft).put("loaderVersion",instance.loaderVersion).put("requiredJava",required).put("source","local-existing-folder")
         config(id)!!.getProperty("jar","").takeIf {it.isNotBlank()}?.let {node.put("entryJar",it)}
         val temp=Files.createTempFile(file.parent,".runtime-",".tmp")
-        try {temp.writeBytes(mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(node));Files.move(temp,file,java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)}
+        try {temp.writeBytes(mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(node));replaceDurably(temp,file)}
         finally {temp.deleteIfExists()}
     }
     fun stage(id:String):Path = if(custom(id)) Files.createTempDirectory(directory(id).parent,".servermanager-stage-")

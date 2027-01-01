@@ -1,6 +1,6 @@
 import {expect,test} from '@playwright/test';
 import {createHash,randomBytes} from 'node:crypto';
-import {existsSync,readFileSync,readdirSync} from 'node:fs';
+import {existsSync,readFileSync,readdirSync,utimesSync,writeFileSync} from 'node:fs';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {World,pause,step} from './world';
 
@@ -55,6 +55,18 @@ test('without file sync: a game that ended while the runner was away starts agai
   await w.powerOff();await expect(w.status).toHaveText('정지됨',{timeout:90000});
   expect(readFileSync(w.folder+'/world/level.dat','utf8')).toBe(world);
   await page.getByRole('button',{name:'시작',exact:true}).click();await expect(w.status).toHaveText('실행 중',{timeout:60000});await expect(page.locator('.error-banner')).toHaveCount(0);
+ });
+ await step('when the power fails before the start got anywhere',async()=>{
+  await page.getByRole('button',{name:'종료',exact:true}).click();await expect(w.status).toHaveText('정지됨',{timeout:60000});
+  await w.powerOffBeforeStart();await expect(w.status).toHaveText('오류',{timeout:90000});
+  await page.getByRole('button',{name:'시작',exact:true}).click();await expect(w.status).toHaveText('실행 중',{timeout:60000});
+ });
+ await step('when records are empty after the power failure',async()=>{
+  const files=`${w.runnerHome}/instances/${w.id}`,world=readFileSync(w.folder+'/world/level.dat','utf8');
+  // What an unflushed record looks like; a date before the restart, as the old file would have.
+  await w.powerOff(async()=>{writeFileSync(files+'/dirty','');utimesSync(files+'/dirty',1,1);writeFileSync(files+'/exit.json','');});
+  await expect(w.status).toHaveText('정지됨',{timeout:90000});expect(readFileSync(w.folder+'/world/level.dat','utf8')).toBe(world);
+  await page.getByRole('button',{name:'시작',exact:true}).click();await expect(w.status).toHaveText('실행 중',{timeout:60000});
  });
 }));
 

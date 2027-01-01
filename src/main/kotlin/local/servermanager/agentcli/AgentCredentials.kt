@@ -133,7 +133,7 @@ class AgentCredentialStore(private val directory:Path,@Volatile internal var clo
     private fun randomBytes(n:Int)=ByteArray(n).also {random.nextBytes(it)}
     private fun persist(next:AgentCredentialFile) {
         val tmp=Files.createTempFile(directory,".credentials-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-        try {tmp.writeBytes(mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(next.mapGrants(::encodeGrant)));Files.move(tmp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)}
+        try {tmp.writeBytes(mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(next.mapGrants(::encodeGrant)));replaceDurably(tmp,file)}
         finally {tmp.deleteIfExists()}
         data=next
     }

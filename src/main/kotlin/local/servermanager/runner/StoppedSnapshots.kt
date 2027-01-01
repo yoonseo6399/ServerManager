@@ -65,6 +65,8 @@ class StoppedSnapshots(private val root:Path,private val availableSpace:(Path)->
             check(FileInventory.snapshot(source,200000)==before) {"종료 복사 중 원본이 변경됐습니다. 원본을 보존했습니다"}
             // Also reject copied links/special files before publishing this copy for restart.
             FileInventory.snapshot(target,200000)
+            // The server may change its own files again as soon as this copy is called complete.
+            flushFiles(Files.walk(target).use {paths->paths.filter {it.isRegularFile(LinkOption.NOFOLLOW_LINKS)}.toList()})
             val ready=SnapshotReady(generation,runToken,exit,revision,editOnly)
             atomicText(stage.resolve("ready.json"),mapper.writeValueAsString(ready))
             val destination=root.resolve(generation);Files.move(stage,destination,StandardCopyOption.ATOMIC_MOVE)

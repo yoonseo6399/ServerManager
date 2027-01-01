@@ -195,7 +195,7 @@ class PackUpdates(private val manager:ServerManager,private val importer:MrpackI
         override fun write(path:String,source:Path) {
             source.inputStream().use {input->if(isRemote)remote.writeUnreserved(id,path,input) else {
                 val dest=manager.path(id,path);dest.parent.createDirectories();val temp=Files.createTempFile(dest.parent,".pack-update-",".tmp")
-                try{Files.copy(input,temp,REPLACE_EXISTING);Files.move(temp,dest,REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE)}finally{temp.deleteIfExists()}
+                try{Files.copy(input,temp,REPLACE_EXISTING);replaceDurably(temp,dest)}finally{temp.deleteIfExists()}
             }}
         }
         override fun delete(path:String) {if(isRemote)remote.changeUnreserved(id,"DELETE",path) else manager.path(id,path).deleteExisting()}

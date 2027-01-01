@@ -5,8 +5,6 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readBytes
@@ -132,7 +130,7 @@ class DiscordMusicLibraryStore(private val directory:Path?=null) {
         val temp=Files.createTempFile(dir,".music-library-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         try {
             temp.writeBytes(mapper.writeValueAsBytes(updated))
-            Files.move(temp,file,ATOMIC_MOVE,REPLACE_EXISTING)
+            replaceDurably(temp,file)
             Files.setPosixFilePermissions(file,PosixFilePermissions.fromString("rw-------"))
         } finally { Files.deleteIfExists(temp) }
     }

@@ -3,8 +3,6 @@ package local.servermanager
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.*
 
@@ -26,7 +24,7 @@ class DiscordPanelStore(private val directory:Path) {
         val next=f(get(key))
         records[key]=next
         val tmp=Files.createTempFile(directory,".panels-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-        try { tmp.writeBytes(mapper.writeValueAsBytes(records));Files.move(tmp,path,ATOMIC_MOVE,REPLACE_EXISTING) }
+        try { tmp.writeBytes(mapper.writeValueAsBytes(records));replaceDurably(tmp,path) }
         finally { tmp.deleteIfExists() }
         return next
     }

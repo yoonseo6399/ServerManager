@@ -90,7 +90,7 @@ class GameNetworkStore(private val directory:Path) {
     }
     private fun privateWrite(path:Path,bytes:ByteArray) {
         val tmp=Files.createTempFile(directory,".network-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-        try { tmp.writeBytes(bytes);Files.move(tmp,path,ATOMIC_MOVE,REPLACE_EXISTING) } finally { tmp.deleteIfExists() }
+        try { tmp.writeBytes(bytes);replaceDurably(tmp,path) } finally { tmp.deleteIfExists() }
     }
     @Synchronized fun save(request:GameNetworkSave,ids:Set<String>):GameNetworkView {
         check(request.revision==disk.revision) { "네트워크 설정이 다른 화면에서 변경되었습니다" }

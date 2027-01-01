@@ -19,8 +19,6 @@ import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.LinkOption
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -55,7 +53,7 @@ object RunnerMain {
         try {
             temp.writeBytes(bytes)
             if(!System.getProperty("os.name").startsWith("Windows")) Files.setPosixFilePermissions(temp,PosixFilePermissions.fromString("rw-------"))
-            Files.move(temp,path,ATOMIC_MOVE,REPLACE_EXISTING)
+            replaceDurably(temp,path)
         } finally { temp.deleteIfExists() }
     }
     fun run(args:Array<String>) {
@@ -300,12 +298,29 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         val marker=dirty(id)
         if(!marker.exists() || processes[id]?.isAlive==true)return false
         val parts=runCatching { marker.readText().trim().split('|') }.getOrNull() ?: return true
-        if(parts.size!=2)return true // Older markers have no PID; never assume the world is idle.
-        val pid=parts[0].toLongOrNull() ?: return true
-        val started=parts[1].toLongOrNull() ?: return true
+        // Without a PID, as after a power failure, the marker cannot answer. Never assume the world is idle only because of that.
+        val pid=parts[0].toLongOrNull()?.takeIf {parts.size==2} ?: return !nothingRuns(id,marker)
+        val started=parts[1].toLongOrNull() ?: return !nothingRuns(id,marker)
         val process=ProcessHandle.of(pid).orElse(null) ?: return false
         return process.isAlive && process.info().startInstant().orElse(null)?.toEpochMilli()==started
     }
+    /**
+     * For a [marker] that does not name its process any more: true only when the resident host keeps no living game for this server, nobody
+     * holds its world, and no Java program of this user that is old enough to be that game still runs.
+     */
+    private fun nothingRuns(id:String,marker:Path):Boolean=runCatching {
+        if(hosted?.verifiedHostStatus()?.any {it.id==id && it.alive}==true)return@runCatching false
+        if(!folders.worldFree(id))return@runCatching false
+        val written=marker.getLastModifiedTime().toInstant().plusSeconds(60)
+        val own=ProcessHandle.current();val user=own.info().user().orElse(null)
+        val known=setOfNotNull(own.pid(),own.parent().orElse(null)?.pid(),runCatching {GameHostClient.readEndpoint(home)?.pid}.getOrNull())+
+            hosted?.hostStatus().orEmpty().filter {it.id!=id}.map {it.pid}
+        ProcessHandle.allProcesses().noneMatch {process->
+            val info=process.info();val command=info.command().orElse(null)
+            process.pid() !in known && (user==null || info.user().orElse(user)==user) && info.startInstant().orElse(java.time.Instant.EPOCH)<=written &&
+                command!=null && Path.of(command).fileName.toString().lowercase().removeSuffix(".exe") in setOf("java","javaw")
+        }
+    }.getOrDefault(false)
     private fun committedHeapMb()=processes.values.filter { it.isAlive }.sumOf { p -> configs.values.firstOrNull { processes[it.id]===p }?.memoryMb?.toLong() ?: 0 }
     /** Java list + memory of this machine, so the manager can offer real choices and limits instead of its own. */
     internal fun reportRuntime(rescan:Boolean=false) {
@@ -761,6 +776,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                         "support-ssh-renew" -> message.token?.let {supportSsh.renewStanding(it,message.detail?.toLongOrNull() ?: 0)}
                         "install" -> if(message.instanceId!=null && message.token!=null && message.detail!=null)workers.submit {installServer(message.instanceId,message.token,message.detail)}
                         "start" -> if(message.instanceId!=null && message.detail!=null) workers.submit { beginStart(message.instanceId,message.detail) }
+                        "run-check" -> message.instanceId?.takeIf {runCatching {UUID.fromString(it).toString()==it}.getOrDefault(false)}?.let {id->workers.submit {answerRunCheck(id,message.token)}}
                         "import-folder" -> if(message.instanceId!=null && message.detail!=null && message.token!=null)workers.submit {importFolder(message.instanceId,message.detail,message.token)}
                         "stop" -> message.instanceId?.let { stop(it) }
                         "force-stop" -> if(connection.get()===webSocket && message.instanceId!=null && message.pid!=null) {
@@ -1058,7 +1074,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             if(instance.syncEnabled() && !localPrimary && (instance.diagnosticSession!=null || !folders.initial(id)))pull(id)
             startProcess(instance) {spawned=true}
         } catch(e:Exception) {
-            val state=if(!spawned && processes[id]?.isAlive!=true && !dirty(id).exists())"START_FAILED" else "SYNC_FAILED"
+            val started=spawned || processes[id]?.isAlive==true || dirty(id).exists()
+            val state=if(!started)"START_FAILED" else "SYNC_FAILED"
             send(RunnerMessage("file-progress",id,detail=mapper.writeValueAsString(FolderImportProgress("FAILED",message=e.message.orEmpty().take(500),direction="TO_RUNNER"))))
             send(RunnerMessage("state",id,state,version(),e.message?.take(300) ?: "시작 실패"))
         } finally {preparing.remove(id)}
@@ -1201,7 +1218,13 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             } else sable.prepare(instance,serverDir(id),builder)
         }.getOrElse {"UDP 초기화 실패 · TCP 대체 통신을 사용합니다"}
         send(RunnerMessage("sable-status",id,detail=udpStatus))
-        val process=hosted?.launch(id,args,serverDir(id),builder.environment().toMap(),instance.port) ?: builder.start()
+        // Written before there is a process: after a power failure, a server without this marker was certainly not started (see answerRunCheck).
+        atomicText(dirty(id),"starting")
+        val process=try {hosted?.launch(id,args,serverDir(id),builder.environment().toMap(),instance.port) ?: builder.start()} catch(e:Exception) {
+            // A launch that failed has left no game. When the host cannot say so, the marker stays and is checked again later.
+            if(hosted==null || runCatching {hosted!!.verifiedHostStatus().none {it.id==id && it.alive}}.getOrDefault(false))dirty(id).deleteIfExists()
+            throw e
+        }
         onSpawned()
         // A rejected launch must never erase the preceding exit report.
         runCatching {instanceRoot(id).resolve("exit.json").deleteIfExists()}
@@ -1310,6 +1333,28 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         runCatching {mapper.readValue<Instance>(instanceRoot(id).resolve("instance.json").readText())}.getOrNull()?.let {
             configs.putIfAbsent(id,it) ?: it
         }
+    /**
+     * Records of a stop that cannot be read, as after a power failure, would refuse the hand-over every few seconds for ever. Each of them can
+     * be made again or done without: an unknown exit code is reported as unknown, and files are compared once more instead of trusting a lost
+     * receipt. The damaged file is kept beside it. Called with the operation lock held.
+     */
+    private fun setAsideDamaged(id:String) {
+        val root=instanceRoot(id)
+        fun damaged(name:String,read:(String)->Unit):Boolean {
+            val file=root.resolve(name)
+            if(!file.isRegularFile(LinkOption.NOFOLLOW_LINKS) || file.fileSize()<=65536 && runCatching {read(file.readText())}.isSuccess)return false
+            replaceDurably(file,root.resolve("$name.damaged"))
+            send(RunnerMessage("log",id,"warn",version(),"읽을 수 없는 종료 기록을 옆으로 옮기고 파일 인계를 다시 확인합니다 ($name). 서버 파일은 변경하지 않았습니다."))
+            return true
+        }
+        damaged("exit.json") {mapper.readValue<RunnerExitReport>(it)}
+        damaged("upload.pending") {require(UUID.fromString(it.trim()).toString()==it.trim())}
+        // The marker is deleted right after this record was written. With the marker the stop is simply reported again.
+        if(damaged("local-stop.ack-pending.json") {mapper.readValue<RunnerExitReport>(it)} && !dirty(id).exists()) {
+            val exit=root.resolve("exit.json").takeIf {it.exists()}?.let {mapper.readValue<RunnerExitReport>(it.readText())} ?: RunnerExitReport(null)
+            atomicText(root.resolve("local-stop.ack-pending.json"),mapper.writeValueAsString(exit.copy(runToken=storedConfig(id)?.runToken)))
+        }
+    }
     private fun uploadSnapshots(id:String) {
         // Direct reconnect/edit-triggered uploads must respect the same explicit OFF policy.
         val config=storedConfig(id) ?: return
@@ -1321,6 +1366,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         try {
             synchronized(operationLocks.computeIfAbsent(id){Any()}) {
                 if(dirty(id).exists() && processes[id]==null && !orphanAlive(id)) {
+                    setAsideDamaged(id)
                     stageHostedExitProof(id)
                     val exit=instanceRoot(id).resolve("exit.json").takeIf {it.exists()}?.let {mapper.readValue<RunnerExitReport>(it.readText())}
                     send(RunnerMessage("file-progress",id,detail=mapper.writeValueAsString(FolderImportProgress("SCANNING",message="종료 복사본 준비 중 · 준비가 끝나면 바로 다시 시작할 수 있습니다"))))
@@ -1345,8 +1391,9 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 val snapshot=snapshots(id).list().firstOrNull() ?: break
                 transferResponse(announceSnapshot(id,snapshot.ready),"종료 복사본 접수 대기")
                 val receipt=snapshot.path.resolve("upload.pending")
-                val completed=if(receipt.exists()) {
-                    val transfer=receipt.readText().trim();require(UUID.fromString(transfer).toString()==transfer)
+                // A receipt that cannot be read is like none: the manager is asked for the copy, and its files are compared again.
+                val transfer=receipt.takeIf {it.exists()}?.readText()?.trim()?.takeIf {runCatching {UUID.fromString(it).toString()==it}.getOrDefault(false)}
+                val completed=if(transfer!=null) {
                     val response=awaitTransfer(id,"복사본 반영 확인 대기") {http("GET",protocolPath("/api/runners/transfer/$id/transfer-state?transferId=$transfer"))}
                     if(mapper.readTree(response.body()).path("state").asText()=="COMPLETE") {
                         awaitTransfer(id,"복사본 완료 확인 대기") {http("POST",protocolPath("/api/runners/transfer/$id/commit?transferId=$transfer"))};true
@@ -1396,6 +1443,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             if(config.fileSyncEnabled!=false || processes[id]!=null || orphanAlive(id) ||
                 id in preparing || installationProcesses[id]!=null || workspaces[id]?.busy()==true)return
             val root=instanceRoot(id);val queue=root.resolve("stopped-snapshots");val confirmation=root.resolve("local-stop.ack-pending.json")
+            setAsideDamaged(id)
             check(!root.resolve("upload.pending").exists(LinkOption.NOFOLLOW_LINKS) &&
                 !root.resolve("folder-import.pending").exists(LinkOption.NOFOLLOW_LINKS)) {"이전 인계를 먼저 완료하세요"}
             val hasCopies=if(queue.exists(LinkOption.NOFOLLOW_LINKS)) {
@@ -1474,6 +1522,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         synchronized(operationLocks.computeIfAbsent(id){Any()}) { try {
             if(!dirty(id).exists() || processes[id]!=null || orphanAlive(id))return
             check(configs[id]?.fileSyncEnabled!=false) {"동기화 OFF 상태를 다시 확인합니다"}
+            setAsideDamaged(id)
             // The marker below is the last record here that names the process. Deleted before the host let go, it left the exit blocked for ever.
             stageHostedExitProof(id)
             val receipt=instanceRoot(id).resolve("upload.pending")
@@ -1646,7 +1695,10 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         val service=hosted ?: return false
         val row=service.verifiedHostStatus().firstOrNull {it.id==id && !it.alive && !it.exitAcked} ?: return false
         val marker=dirty(id)
-        if(!marker.isRegularFile(LinkOption.NOFOLLOW_LINKS) || marker.fileSize()>128 || marker.readText()!="${row.pid}|${row.startMillis}")return false
+        if(!marker.isRegularFile(LinkOption.NOFOLLOW_LINKS) || marker.fileSize()>128)return false
+        // The host keeps one game per server. When the marker lost its content, that ended game is the one it stood for.
+        if(!Regex("[0-9]+\\|[0-9]+").matches(marker.readText().trim()) && !orphanAlive(id))persistHostedExitProof(marker,"${row.pid}|${row.startMillis}")
+        if(marker.readText()!="${row.pid}|${row.startMillis}")return false
         val token=storedConfig(id)?.runToken
         val exit=instanceRoot(id).resolve("exit.json")
         if(exit.exists(LinkOption.NOFOLLOW_LINKS)){
@@ -1750,6 +1802,21 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     private fun hostExitWarning(id:String,reason:String,message:String,missing:String?=null){
         send(RunnerMessage("host-exit-status",id,state=reason,detail=missing))
         if(hostExitWarnings.put(id,message)!=message)send(RunnerMessage("log",id,"warn",version(),message))
+    }
+    /**
+     * The manager waits for a run that this runner never mentioned after it came back. When it went down while the start was still being
+     * prepared, or before the request arrived, nothing here would ever end that wait. The marker of a run is written before its process
+     * exists, so without one, and without any other trace, nothing was started and no file of the run is missing at the manager.
+     */
+    private fun answerRunCheck(id:String,token:String?) {
+        synchronized(operationLocks.computeIfAbsent(id){Any()}) {runCatching {
+            val root=instanceRoot(id)
+            if(processes[id]!=null || id in preparing || id in uploading || installationProcesses[id]!=null || workspaces[id]?.busy()==true || copiesWaiting(id) ||
+                listOf("dirty","local-stop.ack-pending.json","upload.pending","folder-import.pending","install-sync.pending").any {root.resolve(it).exists(LinkOption.NOFOLLOW_LINKS)})return
+            if(hosted==null && HostLifecycle.endpointHostMayBeAlive(home))return // It is asked again with the next connection.
+            if(hosted?.verifiedHostStatus()?.any {it.id==id && (it.alive || !it.exitAcked)}==true || !folders.worldFree(id))return
+            send(RunnerMessage("state",id,"START_FAILED",version(),"시작을 준비하던 중에 실행기가 꺼졌거나 연결이 끊겨 서버를 시작하지 못했습니다. 서버 파일은 그대로입니다. 다시 시작하세요",token=token.orEmpty()))
+        }}
     }
     private fun recoverStates() {
         home.resolve("instances").takeIf {it.exists()}?.listDirectoryEntries()?.filter {it.isDirectory() && it.resolve("stopped-snapshots").isDirectory()}?.forEach {dir->
