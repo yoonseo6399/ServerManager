@@ -169,6 +169,63 @@ class LocalAdminTest {
         }
     }
 
+    @Test fun `forty active credentials and a stated reason for every refused issue`() {
+        mode(dir,"rwx------")
+        AuthStore(dir.resolve("security")).use {auth->
+            val store=AgentCredentialStore(dir.resolve("agent"))
+            val desktop=mock(DesktopLifecycle::class.java)
+            doReturn(ReentrantReadWriteLock()).`when`(desktop).gate
+            doReturn(mock(UpdateCoordinator::class.java)).`when`(desktop).updates
+            val gateway=mock(CollaborationGateway::class.java)
+            val updates=mock(AppUpdates::class.java)
+            doReturn("0.7.0-beta.71").`when`(updates).current
+            fun commands(enabled:Boolean)=LocalAdminCommands(auth,store,AgentApiSettings(enabled),AuditLog(dir.resolve("audit.jsonl")),gateway,
+                mock(DiscordBot::class.java),mock(ServerManager::class.java),mock(RunnerRegistry::class.java),desktop,updates)
+            var current=commands(true)
+            val guild="111111111111111111"
+            val channel="222222222222222222"
+            val user=auth.accounts().single()
+            val owner=arrayOf("--owner",user.id+"@0")
+            fun issue(out:String,vararg more:String)=arrayOf("issue-discord",*owner,"--name","n","--guild",guild,"--grants","$channel:read","--out","$out.token",*more)
+            fun reason(vararg args:String):String {
+                val reply=json.readTree(cli(*args,ok=false))
+                assertEquals("denied_or_invalid" to 4,reply["error"].asText() to reply["exit"].asInt())
+                assertTrue(reply["message"].asText().any {it in '가'..'힣'})
+                return reply["data"]["reason"].asText()
+            }
+            LocalAdminSocket(dir){current.execute(dir,it)}.use {server->
+                server.start()
+                assertEquals(40,json.readTree(cli("status",*owner))["data"]["credentialLimit"].asInt())
+                val first=json.readTree(cli(*issue("first")))["data"]["credential"]["id"].asText()
+                assertEquals("output_exists",reason(*issue("first")))
+                repeat(39) {store.issueDiscord(user,DiscordIssue("more $it",60,listOf(CollaborationGrant(guild,channel,setOf("read"),emptySet()))))}
+                val full=json.readTree(cli(*issue("full"),ok=false))
+                assertEquals("credential_limit" to 40,full["data"]["reason"].asText() to full["data"]["limit"].asInt())
+                assertTrue("40개" in full["message"].asText())
+                assertFalse(dir.resolve("full.token").exists())
+                // A restart with all forty keeps every one of them, and one that ended makes room for exactly one.
+                val reopened=AgentCredentialStore(dir.resolve("agent"))
+                assertEquals(40,reopened.list().count {it.status=="ACTIVE"})
+                assertNotNull(reopened.authenticate(dir.resolve("first.token").readText().trim(),auth::account).principal)
+                cli("revoke",*owner,"--id",first)
+                doThrow(AgentApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"discord_offline","봇이 연결되지 않았습니다"))
+                    .doNothing().`when`(gateway).checkGrant(CollaborationGrant(guild,channel,setOf("read"),emptySet()))
+                assertEquals("discord_offline",reason(*issue("next")))
+                cli(*issue("next"))
+                assertEquals("credential_limit",reason(*issue("last")))
+                current=commands(false)
+                assertEquals("agent_api_disabled",reason(*issue("last")))
+                // Without a text for people it stays as short as before, and the owner is still checked first.
+                current=commands(true)
+                val plain=json.readTree(cli(*issue("last","--peer","1"),ok=false))
+                assertEquals("denied_or_invalid",plain["error"].asText())
+                assertTrue(plain.path("data").isMissingNode)
+                val stranger=json.readTree(cli("issue-discord","--owner",user.id+"@1",*issue("last").drop(3).toTypedArray(),ok=false))
+                assertTrue(stranger.path("data").isMissingNode)
+            }
+        }
+    }
+
     @Test fun `wrong permissions symlinks foreign peer and unavailable socket fail closed`() {
         mode(dir,"rwxr-x---")
         assertFails {LocalAdminSocket(dir){true}.start()}

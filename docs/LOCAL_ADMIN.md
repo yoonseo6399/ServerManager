@@ -36,7 +36,7 @@ scripts/sm-agent local instance --owner "$OWNER" --id "$INSTANCE"
 
 ## 결과와 종료 코드
 
-출력은 항상 JSON 하나다. 성공은 `{"ok":true,"data":…}`, 실패는 `{"ok":false,"error":"코드","message":"이유","exit":번호}`이고 필요하면 `data`가 붙는다. 이전부터 있던 명령은 거부 이유를 구분하지 않고 `denied_or_invalid`를 돌려준다.
+출력은 항상 JSON 하나다. 성공은 `{"ok":true,"data":…}`, 실패는 `{"ok":false,"error":"코드","message":"이유","exit":번호}`이고 필요하면 `data`가 붙는다. 이전부터 있던 명령은 거부 이유를 구분하지 않고 `denied_or_invalid`를 돌려준다. 발급 명령(`issue-…`)은 코드와 종료 코드 4는 그대로 두고 `message`와 `data.reason`으로 이유를 알려 준다. 활성 자격 수가 한도에 찼으면 `credential_limit`이며, 한도는 `status`의 `credentialLimit`에도 있다.
 
 | 종료 코드 | 뜻 |
 |---|---|

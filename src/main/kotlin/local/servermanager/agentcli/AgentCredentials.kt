@@ -69,13 +69,16 @@ data class AgentPrincipal(val credential:AgentCredential,val creator:Account) {
 /** [reason] is set only on failure: invalid_token, expired, revoked, credential_owner_changed. */
 data class AgentAuthResult(val principal:AgentPrincipal?,val reason:String?)
 
+/** Its own type, so the local CLI can name this refusal without comparing texts. */
+internal class CredentialLimitReached:IllegalArgumentException("활성 에이전트 자격 증명은 ${AgentCredentialStore.MAX_ACTIVE}개까지입니다. 사용하지 않는 것을 폐기하세요")
+
 class AgentCredentialStore(private val directory:Path,@Volatile internal var clock:()->Instant={Instant.now()}) {
     companion object {
         const val PREFIX="sma1"
         const val MIN_TTL_MINUTES=5
         const val MAX_TTL_MINUTES=24*60
         const val DEFAULT_TTL_MINUTES=60
-        const val MAX_ACTIVE=20
+        const val MAX_ACTIVE=40
         private val tokenPattern=Regex("$PREFIX\\.([a-f0-9]{32})\\.([A-Za-z0-9_-]{43})")
         private val idPattern=Regex("[a-f0-9]{32}")
         private val namePattern=Regex("[\\p{L}\\p{N} _.-]{1,60}")
@@ -194,7 +197,7 @@ class AgentCredentialStore(private val directory:Path,@Volatile internal var clo
         request.instanceIds.forEach {require(instanceAllowed(it)) {"접근할 수 없거나 없는 서버입니다: $it"}}
         request.runnerIds.forEach {require(runnerAllowed(it)) {"접근할 수 없거나 폐기된 실행기입니다: $it"}}
         val now=clock()
-        require(data.credentials.count {status(it,now)=="ACTIVE"}<MAX_ACTIVE) {"활성 에이전트 자격 증명은 ${MAX_ACTIVE}개까지입니다. 사용하지 않는 것을 폐기하세요"}
+        if(data.credentials.count {status(it,now)=="ACTIVE"}>=MAX_ACTIVE)throw CredentialLimitReached()
         val id=randomBytes(16).joinToString("") {"%02x".format(it)}
         val secret=Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes(32))
         val record=AgentCredential(id,request.name.trim(),hash(secret),owner.id,owner.epoch,now.toString(),ttl?.let {now.plusSeconds(it*60L).toString()},
