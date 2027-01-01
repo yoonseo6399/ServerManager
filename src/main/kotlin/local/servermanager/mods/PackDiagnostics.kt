@@ -67,7 +67,7 @@ object PackDiagnostics {
         val all=chain(e)
         val text=all.joinToString(" ") {it.message.orEmpty()}
         return when {
-            all.any {it is java.nio.file.AccessDeniedException} || Regex("(?i)permission denied|access is denied|operation not permitted|권한이 없|권한 거부").containsMatchIn(text) -> "PERMISSION_DENIED"
+            all.any {it is java.nio.file.AccessDeniedException} || Regex("(?i)permission denied|access is denied|operation not permitted|used by another process|다른 프로세스가|권한이 없|권한 거부").containsMatchIn(text) -> "PERMISSION_DENIED"
             Regex("(?i)no space left|disk full|not enough space|공간이 부족").containsMatchIn(text) -> "DISK_FULL"
             "해시 불일치" in text -> "CHECKSUM_MISMATCH"
             "파일 크기 불일치" in text -> "SIZE_MISMATCH"
