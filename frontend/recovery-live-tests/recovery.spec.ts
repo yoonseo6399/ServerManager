@@ -51,6 +51,8 @@ test('without file sync: a game that ended while the runner was away starts agai
  });
  await step('after the computer lost its power',async()=>{
   await w.api(`/instances/${w.id}/auto-restart`,'PUT',{enabled:false,includeManual:false});
+  // The page can still show the stop before the automatic restart, and a start at that moment is refused.
+  await expect(w.status).toHaveText('실행 중',{timeout:60000});
   const world=readFileSync(w.folder+'/world/level.dat','utf8');
   await w.powerOff();await expect(w.status).toHaveText('정지됨',{timeout:90000});
   expect(readFileSync(w.folder+'/world/level.dat','utf8')).toBe(world);
