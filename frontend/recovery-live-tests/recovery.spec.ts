@@ -28,6 +28,11 @@ test('the runner is killed: the game, its output and the exit it could not see a
   await page.getByRole('button',{name:'시작',exact:true}).click();await expect(w.status).toHaveText('실행 중',{timeout:60000});
   await page.getByRole('button',{name:'종료',exact:true}).click();await expect(w.status).toHaveText('정지됨',{timeout:60000});
  });
+ await step('the computer loses its power in the middle of a game',async()=>{
+  await w.startGame();await w.powerOff();
+  await expect(w.status).toHaveText('정지됨',{timeout:90000});await w.copied();
+  await w.startGame();await expect(page.locator('.error-banner')).toHaveCount(0);
+ });
 }));
 
 test('without file sync: a game that ended while the runner was away starts again',({page})=>World.use(page,6,async w=>{
@@ -43,6 +48,13 @@ test('without file sync: a game that ended while the runner was away starts agai
   await w.api(`/instances/${w.id}/auto-restart`,'PUT',{enabled:true,includeManual:false});
   const game=await endUnseen();
   await expect.poll(async()=>{const now=await w.state();return now.state==='RUNNING'&&now.pid!==game;},{timeout:120000}).toBe(true);
+ });
+ await step('after the computer lost its power',async()=>{
+  await w.api(`/instances/${w.id}/auto-restart`,'PUT',{enabled:false,includeManual:false});
+  const world=readFileSync(w.folder+'/world/level.dat','utf8');
+  await w.powerOff();await expect(w.status).toHaveText('정지됨',{timeout:90000});
+  expect(readFileSync(w.folder+'/world/level.dat','utf8')).toBe(world);
+  await page.getByRole('button',{name:'시작',exact:true}).click();await expect(w.status).toHaveText('실행 중',{timeout:60000});await expect(page.locator('.error-banner')).toHaveCount(0);
  });
 }));
 

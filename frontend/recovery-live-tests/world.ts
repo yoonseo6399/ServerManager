@@ -58,7 +58,7 @@ export class World {
  readonly home:string;readonly data:string;readonly runnerHome:string;folder='';
  readonly url:string;readonly browserGate:Gate;readonly runnerGate:Gate;
  private readonly port:number;private readonly sharedPort:number;private readonly gamePort:number;
- private manager?:ChildProcess;private runner?:ChildProcess;private players:Player[]=[];private ending=false;
+ private manager?:ChildProcess;private runner?:ChildProcess;private players:Player[]=[];private ending=false;private off=false;
  id='';
  private constructor(readonly page:Page,number:number){
   this.home=`${root}/world-${number}`;this.data=this.home+'/manager/data';this.runnerHome=this.home+'/runner';
@@ -157,7 +157,15 @@ export class World {
  /** Like the installed LaunchAgent, whose KeepAlive starts the supervisor again whenever it ends. */
  async startRunner(){
   this.runner=await this.launch([runnerPackage+'/runner-bootstrap.jar'],this.runnerEnvironment(),'runner-supervisor.log');
-  this.runner.once('exit',()=>{if(!this.ending)void this.startRunner();});
+  this.runner.once('exit',()=>{if(!this.ending&&!this.off)void this.startRunner();});
+ }
+ /** The computer with the runner loses its power: nothing there can note, save or report anything any more. Then it is switched on again. */
+ async powerOff(meanwhile:()=>Promise<void>=async()=>{}){
+  const host=JSON.parse(readFileSync(this.runnerHome+'/host/endpoint.json','utf8')).pid as number,game=(await this.state()).pid!;
+  this.off=true;const ended=new Promise(resolve=>this.runner!.once('exit',resolve));
+  execFileSync('/bin/kill',['-KILL',...[this.runner!.pid!,host,this.runnerPid,game].map(String)]);await ended;
+  await expect.poll(()=>alive(game)).toBe(false);await meanwhile();
+  this.off=false;await this.startRunner();return game;
  }
  get managerPid(){return childOf(this.manager);}
  get runnerPid(){return childOf(this.runner);}
