@@ -26,7 +26,7 @@ data class RunnerTransferBegin(val manifest:RunnerFileManifest,val importRequest
 data class RunnerTransferPlan(val transferId:String,val changedFiles:Set<String>,val offsets:Map<String,Long> = emptyMap(),val completedFiles:Int=0,val completedBytes:Long=0,val totalFiles:Int=0,val totalBytes:Long=0)
 private data class StoredTransfer(val generation:String?=null,val protocol:Int=1,val runnerId:String,val instanceId:String,val context:String,val manifest:RunnerFileManifest,val before:RunnerFileManifest,val importRequest:String?,val createdAt:Long=System.currentTimeMillis())
 private data class TransferReceipt(val runnerId:String,val instanceId:String,val context:String,val importRequest:String?,val generation:String?=null)
-data class TransferRecoveryStatus(val transferId:String?=null,val runnerState:String="UNKNOWN",val managerState:String="UNKNOWN",val snapshotQueued:Boolean=false,val resetAllowed:Boolean=false,val reason:String="NO_PENDING_TRANSFER",val alert:String?=null,val observedAt:String=Instant.now().toString(),val bytes:Long?=null,val lastProgressAt:String?=null,val runnerReport:ReceivedHandoffReport?=null,val hostExitIssue:String?=null)
+data class TransferRecoveryStatus(val transferId:String?=null,val runnerState:String="UNKNOWN",val managerState:String="UNKNOWN",val snapshotQueued:Boolean=false,val resetAllowed:Boolean=false,val reason:String="NO_PENDING_TRANSFER",val alert:String?=null,val observedAt:String=Instant.now().toString(),val bytes:Long?=null,val lastProgressAt:String?=null,val runnerReport:ReceivedHandoffReport?=null,val hostExitIssue:String?=null,val hostExitMissing:String?=null)
 private data class RecoveryCandidate(val cache:Path,val record:Path,val saved:StoredTransfer,val transferId:String,val recordDigest:String)
 private data class PendingTransfer(val id:String,val runnerId:String,val instanceId:String,val manifest:RunnerFileManifest,val changed:Set<String>,val folder:Path,
     val before:RunnerFileManifest,val importRequest:String?=null,val generation:String?=null,
@@ -102,6 +102,7 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
         }
     }
     private val stalledMs=5*60*1000L
+    private val CLOCK_ROOM=10*60*1000L
     private fun recoveryView(id:String,taskBusy:Boolean,onlineOverride:Boolean?=null):TransferRecoveryStatus {
         val runner=manager.instance(id).runnerId ?: return TransferRecoveryStatus(reason="LOCAL_INSTANCE")
         val online=onlineOverride ?: registry.online(runner);val r=manager.runtime(id);synchronized(r) {
@@ -126,8 +127,8 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
     fun recoveryStatus(id:String,taskBusy:Boolean=false):TransferRecoveryStatus {
         val gate=lock(id).readLock();if(!gate.tryLock())return TransferRecoveryStatus(reason="TRANSFER_BUSY")
         try{
-            val status=recoveryView(id,taskBusy);val issue=manager.profileDir(id).resolve("host-exit-diagnostic.json").takeIf {it.isRegularFile(NOFOLLOW_LINKS) && it.fileSize()<=4096}?.let {runCatching {mapper.readValue<HostedExitDiagnostic>(it.readText())}.getOrNull()}?.takeIf {it.runner==manager.instance(id).runnerId}?.reason
-            return status.copy(runnerReport=RunnerHandoffReports.latest(manager.profileDir(id))?.takeIf {it.runnerId==manager.instance(id).runnerId},hostExitIssue=issue,alert=status.alert ?: issue)
+            val status=recoveryView(id,taskBusy);val issue=manager.profileDir(id).resolve("host-exit-diagnostic.json").takeIf {it.isRegularFile(NOFOLLOW_LINKS) && it.fileSize()<=4096}?.let {runCatching {mapper.readValue<HostedExitDiagnostic>(it.readText())}.getOrNull()}?.takeIf {it.runner==manager.instance(id).runnerId}
+            return status.copy(runnerReport=RunnerHandoffReports.latest(manager.profileDir(id))?.takeIf {it.runnerId==manager.instance(id).runnerId},hostExitIssue=issue?.reason,hostExitMissing=issue?.missing,alert=status.alert ?: issue?.reason)
         }finally{gate.unlock()}
     }
     fun reset(id:String,expectedTransferId:String):String {
@@ -319,6 +320,46 @@ class RunnerTransfer(private val manager:ServerManager,private val registry:Runn
         val files=paths.map {path->val file=manager.path(id,path);require(file.isRegularFile() && file.fileSize()<=TransferBatch.SMALL_FILE);total+=file.fileSize()+path.toByteArray().size+16;require(total<=TransferBatch.MAX_BYTES);path to file}
         TransferBatch.encode(files.map {(path,file)->TransferPart(path,0,file.inputStream().use {it.readNBytes(TransferBatch.SMALL_FILE+1)})})
     }
+    /**
+     * What is known here of an ended game whose records on the runner are gone, such as its marker that was deleted although the resident
+     * host still kept the exit. Released only with both: the receipt of files that arrived for its run, and the record that the run ended.
+     * Receipts do not name a run, but the run file is written when a run starts and nothing starts before the previous run was completed,
+     * so an upload that completed after it belongs to that run. Both times are from this computer's clock.
+     */
+    fun unprovenExit(runner:String,id:String,claim:HostedExitClaim):HostedExitAnswer=shared(id) {
+        val r=manager.runtime(id);synchronized(r) {
+            val instance=manager.instance(id);require(instance.runnerId==runner && claim.pid>0 && claim.startMillis>0)
+            val profile=manager.root.resolve(id)
+            fun text(name:String)=profile.resolve(name).takeIf {it.isRegularFile(NOFOLLOW_LINKS) && it.fileSize()<=256}?.readText()
+            fun present(name:String)=profile.resolve(name).exists(NOFOLLOW_LINKS)
+            fun answer(value:String)=HostedExitAnswer(value,instance.syncEnabled())
+            val run=text("remote-run")
+            if(listOf("folder-import.pending","remote-install.pending","sync-enable.pending").any(::present) || r.remotePid!=null ||
+                r.state in setOf("RUNNING","STARTING","STOPPING","INSTALLING","IMPORTING","TRANSFERRING"))return@shared answer("BUSY")
+            if(present("remote-lease"))return@shared answer(if(claim.runToken!=null && run==claim.runToken && text("remote-lease")==runner)HostedExitAnswer.HAND_OVER else "LEASE_OF_ANOTHER_RUN")
+            val cache=profile.resolve("runner-transfer")
+            if(manager.backgroundPending(id) || present("remote-exit.json") || cache.exists(NOFOLLOW_LINKS) &&
+                !(cache.isDirectory(NOFOLLOW_LINKS) && cache.listDirectoryEntries().isEmpty()))return@shared answer("TRANSFER_PENDING")
+            // A stopped copy completes its run and deletes the run file. Its acceptance names the process.
+            if(run==null)return@shared answer(if(manager.hostedExitCopied(id,runner,claim))HostedExitAnswer.RELEASE else "NO_RECEIPT")
+            val began=profile.resolve("remote-run").getLastModifiedTime().toMillis()
+            if(claim.runToken!=null && claim.runToken!=run)return@shared answer("RUN_MISMATCH")
+            val arrived=profile.resolve("transfer-receipts").takeIf {it.isDirectory(NOFOLLOW_LINKS)}?.listDirectoryEntries("*.json").orEmpty().mapNotNull {file->
+                if(!file.isRegularFile(NOFOLLOW_LINKS) || file.fileSize()>65536)return@mapNotNull null
+                runCatching {mapper.readValue<TransferReceipt>(file.toFile())}.getOrNull()?.takeIf {
+                    it.runnerId==runner && it.instanceId==id && it.context==manager.profileDir(id).toAbsolutePath().toString() && it.importRequest==null && it.generation==null
+                }?.let {file.getLastModifiedTime().toMillis()}
+            }.filter {it>=began}.maxOrNull()
+            // Without a token the process has to fit into the time of that run, with room for clocks that differ.
+            if(claim.runToken==null && arrived!=null && claim.startMillis !in began-CLOCK_ROOM..arrived+CLOCK_ROOM)return@shared answer("RUN_MISMATCH")
+            when {
+                claim.runToken!=null && manager.localStopCompleted(id,runner,run) -> answer(HostedExitAnswer.RELEASE)
+                arrived==null -> answer("NO_RECEIPT")
+                !present("remote-exit-notified") -> answer("NO_EXIT_RECORD")
+                else -> answer(HostedExitAnswer.RELEASE)
+            }
+        }
+    }
     fun commit(runnerId:String,instanceId:String,transferId:String)=locked(instanceId) {
         if(transferState(runnerId,instanceId,transferId)=="COMPLETE") {
             val done=mapper.readValue<TransferReceipt>(receipt(instanceId,transferId).toFile())
@@ -398,6 +439,12 @@ class RunnerTransferApi(private val transfer:RunnerTransfer,private val gateway:
     @PostMapping("/{instanceId}/host-exit-confirm") fun hostExitConfirm(@PathVariable instanceId:String,@RequestBody proof:HostedExitProof,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Boolean>{
         check(runnerId,token,instanceId);return mapOf("confirmed" to (!tasks.busy(instanceId) && manager.confirmHostedExit(instanceId,runnerId,proof)))
+    }
+    /** For a runner whose records of an ended game are gone; managers up to 0.7.0-beta.68 do not know this question. */
+    @PostMapping("/{instanceId}/host-exit-unproven") fun hostExitUnproven(@PathVariable instanceId:String,@RequestBody claim:HostedExitClaim,
+        @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):HostedExitAnswer {
+        check(runnerId,token,instanceId)
+        return if(tasks.busy(instanceId))HostedExitAnswer("TRANSFER_PENDING",manager.instance(instanceId).syncEnabled()) else transfer.unprovenExit(runnerId,instanceId,claim)
     }
     @PostMapping("/{instanceId}/snapshot-progress") fun snapshotProgress(@PathVariable instanceId:String,@RequestParam generation:String,@RequestBody progress:FolderImportProgress,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Boolean> {

@@ -126,6 +126,12 @@ class HostedGames(private val home:Path,private val controllerId:String,private 
     override fun adopt(id:String,afterSeq:Long):Process? {val c=connection() ?: return null;c.onConsole=onConsole;return c.adopt(id,afterSeq)?.let(::follow)}
     override fun adoptable():List<String> {val c=connection() ?: return emptyList();return runCatching {c.status().filter {it.managed && it.alive}.map {it.id}}.getOrDefault(emptyList())}
     override fun released(id:String,pid:Long){runCatching {client?.ackExit(id,pid)}}
+    /** Lets the host forget exactly this ended process; false while it still lists it. The host itself refuses while the process lives. */
+    fun release(row:HostInstanceStatus):Boolean {
+        val c=connection() ?: error("상주 서비스 연결 필요")
+        if(row.exitCode!=null && "exact-exit-ack" in c.hostCaps)c.ackExactExit(row.id,row.pid,row.startMillis,row.exitCode) else c.ackExit(row.id,row.pid)
+        return c.status().none {it.id==row.id && it.pid==row.pid && it.startMillis==row.startMillis}
+    }
     fun acknowledgeExactExit(proof:HostedExitProof):Boolean=(connection() ?: error("상주 서비스 연결 필요")).ackExactExit(proof.instanceId,proof.pid,proof.startMillis,proof.exitCode)
     fun verifiedHostStatus():List<HostInstanceStatus> = (connection() ?: error("상주 서비스 상태를 확인하지 못했습니다")).status()
     fun hostStatus():List<HostInstanceStatus> =runCatching {connection()?.status()}.getOrNull() ?: emptyList()

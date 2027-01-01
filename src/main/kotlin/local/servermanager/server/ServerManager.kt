@@ -653,6 +653,17 @@ class ServerManager {
                 state.runner==runner && accepted.generation in state.seen && accepted.generation !in state.pending
         }
     }
+    /** True when the stopped copy of exactly this process arrived completely, whatever exit code either side noted for it. */
+    fun hostedExitCopied(id:String,runner:String,claim:HostedExitClaim):Boolean=runCatching {
+        val path=root.resolve(id).resolve("host-exit-accepted.json")
+        if(!path.isRegularFile(LinkOption.NOFOLLOW_LINKS) || path.fileSize()>65536)return false
+        val accepted=mapper.readValue<HostedExitAcceptance>(path.readText())
+        accepted.runner==runner && accepted.proof.pid==claim.pid && accepted.proof.startMillis==claim.startMillis &&
+            (claim.runToken==null || claim.runToken==accepted.runToken) && snapshotReceived(id,runner,accepted.generation)
+    }.getOrDefault(false)
+    /** True when the stop of run [token] was completed without file sync. */
+    fun localStopCompleted(id:String,runner:String,token:String)=
+        runCatching {localStopReceipt(id)}.getOrNull()?.let {it.runner==runner && it.report.runToken==token}==true
     fun snapshotProgress(id:String,runner:String,generation:String,progress:FolderImportProgress) {
         val r=runtime(id);synchronized(r){checkSnapshot(id,runner,generation);r.fileTransfer=progress.validated();r.transferMeter.observe(progress)}
     }

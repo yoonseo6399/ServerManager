@@ -894,6 +894,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             if(cfg.runToken==token)cfg else cfg.copy(runToken=token).also {atomicText(instanceRoot(id).resolve("instance.json"),mapper.writeValueAsString(it))}
         }
     }
+    /** Settings for an import or an installation name no run. The last one stays known: the host may still keep its exit. */
+    private fun keepRun(instance:Instance)=if(instance.runToken!=null)instance else instance.copy(runToken=storedConfig(instance.id)?.runToken)
     private fun settledEditRevision(id:String)=if(workspaces[id]?.busy()==true)null else localEdits(id).takeIf {it.exists()}?.readText()
     private fun localEdits(id:String)=instanceRoot(id).resolve("local-edits.pending")
     private fun workspaceService(id:String)=workspaces.compute(id) {_,previous->
@@ -970,10 +972,10 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         try {synchronized(operationLocks.computeIfAbsent(id){Any()}) {try {
             synchronized(lifecycle){updateCheckpoint();check(preparing.add(id));reserved=true}
             require(UUID.fromString(ticket).toString()==ticket)
-            val instance=mapper.readValue<Instance>(raw);require(instance.id==id && instance.runnerId==identity.id && instance.diagnosticSession==null)
+            val instance=keepRun(mapper.readValue<Instance>(raw));require(instance.id==id && instance.runnerId==identity.id && instance.diagnosticSession==null)
             check(processes[id]?.isAlive!=true && !orphanAlive(id) && !dirty(id).exists() && id !in uploading) {"서버와 파일 인계를 종료하세요"}
             check(!folders.custom(id)) {"기존 폴더에는 설치하지 않습니다. 폴더 가져오기 또는 동기화 OFF로 기존 서버를 사용하세요"}
-            configs[id]=instance;instanceRoot(id).createDirectories();atomicText(instanceRoot(id).resolve("instance.json"),raw)
+            configs[id]=instance;instanceRoot(id).createDirectories();atomicText(instanceRoot(id).resolve("instance.json"),mapper.writeValueAsString(instance))
             val base=serverDir(id).also {it.createDirectories()};check(!base.resolve("world").exists()) {"월드가 있는 폴더에는 새로 설치하지 않습니다"}
             val props=base.resolve("server.properties");if(!props.exists())props.writeText("server-ip=127.0.0.1\nserver-port=${instance.port}\nenable-query=false\n")
             base.resolve("eula.txt").writeText("eula=true\n")
@@ -1074,7 +1076,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         try {synchronized(operationLocks.computeIfAbsent(id){Any()}) {
             require(UUID.fromString(request).toString()==request)
             check(processes[id]?.isAlive!=true && !dirty(id).exists() && !orphanAlive(id)) { "서버를 정상 종료하고 기존 파일 인계를 먼저 완료하세요" }
-            val instance=mapper.readValue<Instance>(rawConfig);require(instance.id==id && instance.runnerId==identity.id)
+            val instance=keepRun(mapper.readValue<Instance>(rawConfig));require(instance.id==id && instance.runnerId==identity.id)
             val root=instanceRoot(id).also {it.createDirectories()};val pending=root.resolve("folder-import.pending")
             check(!pending.exists() || pending.readText()==request) { "다른 가져오기 요청이 진행 중입니다" }
             if(pending.exists()) {
@@ -1091,7 +1093,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 }
             }
             check((folders.custom(id) && folders.initial(id)) || !instance.syncEnabled() || instanceRoot(id).resolve("install-sync.pending").takeIf {it.exists()}?.readText()==request) { "가져올 기존 폴더가 등록되어 있지 않거나 이미 가져왔습니다" }
-            atomicText(root.resolve("instance.json"),rawConfig);atomicText(pending,request);configs[id]=instance
+            atomicText(root.resolve("instance.json"),mapper.writeValueAsString(instance));atomicText(pending,request);configs[id]=instance
             folders.checkWorldStopped(id);folders.prepareRuntime(id,instance)
             uploadFiles(id,request)
             pending.deleteIfExists();instanceRoot(id).resolve("install-sync.pending").deleteIfExists();reportFolders()
@@ -1418,7 +1420,11 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             if(hasCopies || archived || confirmation.exists(LinkOption.NOFOLLOW_LINKS))check(verified && (!dirty(id).exists() || useAcknowledgement)) {
                 "기존 종료 복사본을 보존하려면 관리 서버를 먼저 업데이트하세요"
             }
-            if(dirty(id).exists() && useAcknowledgement)check(exit.isRegularFile(LinkOption.NOFOLLOW_LINKS) && exit.fileSize()<=65536) {"종료 보고 파일을 확인하세요"}
+            if(dirty(id).exists() && useAcknowledgement) {
+                // The computer or the whole runner went down with the game: it is gone, and nobody was left to note how it ended.
+                if(!exit.exists(LinkOption.NOFOLLOW_LINKS))persistHostedExitProof(exit,mapper.writeValueAsString(RunnerExitReport(null,runToken=config.runToken)))
+                check(exit.isRegularFile(LinkOption.NOFOLLOW_LINKS) && exit.fileSize()<=65536) {"종료 보고 파일을 확인하세요"}
+            }
             val report=if(confirmation.exists(LinkOption.NOFOLLOW_LINKS)) {
                 require(confirmation.isRegularFile(LinkOption.NOFOLLOW_LINKS) && confirmation.fileSize()<=65536)
                 mapper.readValue<RunnerExitReport>(confirmation.readText()).also {
@@ -1468,6 +1474,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         synchronized(operationLocks.computeIfAbsent(id){Any()}) { try {
             if(!dirty(id).exists() || processes[id]!=null || orphanAlive(id))return
             check(configs[id]?.fileSyncEnabled!=false) {"동기화 OFF 상태를 다시 확인합니다"}
+            // The marker below is the last record here that names the process. Deleted before the host let go, it left the exit blocked for ever.
+            stageHostedExitProof(id)
             val receipt=instanceRoot(id).resolve("upload.pending")
             if(receipt.exists()) {
                 val transfer=receipt.readText().trim();require(UUID.fromString(transfer).toString()==transfer)
@@ -1638,19 +1646,20 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         val service=hosted ?: return false
         val row=service.verifiedHostStatus().firstOrNull {it.id==id && !it.alive && !it.exitAcked} ?: return false
         val marker=dirty(id)
-        if(row.exitCode==null || !marker.isRegularFile(LinkOption.NOFOLLOW_LINKS) || marker.fileSize()>128 || marker.readText()!="${row.pid}|${row.startMillis}")return false
-        val token=storedConfig(id)?.runToken ?: return false
-        val proof=HostedExitProof(id,row.pid,row.startMillis,row.exitCode,token);if(!proof.valid())return false
+        if(!marker.isRegularFile(LinkOption.NOFOLLOW_LINKS) || marker.fileSize()>128 || marker.readText()!="${row.pid}|${row.startMillis}")return false
+        val token=storedConfig(id)?.runToken
         val exit=instanceRoot(id).resolve("exit.json")
         if(exit.exists(LinkOption.NOFOLLOW_LINKS)){
             check(exit.isRegularFile(LinkOption.NOFOLLOW_LINKS) && exit.fileSize()<=65536)
-            check(mapper.readValue<RunnerExitReport>(exit.readText()).code==row.exitCode) {"상주 종료 코드가 기존 보고와 다릅니다"}
         }else persistHostedExitProof(exit,mapper.writeValueAsString(RunnerExitReport(row.exitCode,runToken=token)))
-        persistHostedExitProof(instanceRoot(id).resolve("host-exit-proof.json"),mapper.writeValueAsString(proof))
+        // The marker names the process. An exit code that differs from the report, which is -1 after the connection to the host was lost,
+        // does not make it another one; an older host can also have none. Neither may block the files of this server.
+        if(token!=null && row.exitCode!=null)HostedExitProof(id,row.pid,row.startMillis,row.exitCode,token).takeIf {it.valid()}?.let {
+            persistHostedExitProof(instanceRoot(id).resolve("host-exit-proof.json"),mapper.writeValueAsString(it))
+        }
         // These are the records of an exit that was seen (see watch), and there the host lets go at this point as well. Waiting for the
         // manager's copy instead would refuse every start during the whole transfer, and without file sync for ever.
-        service.released(id,row.pid)
-        val released=service.verifiedHostStatus().none {it.id==id && it.pid==row.pid && it.startMillis==row.startMillis}
+        val released=service.release(row)
         if(released)hostExitWarnings.remove(id)
         send(RunnerMessage("host-exit-status",id,state=if(released)"CLEAR" else "HOST_EXIT_LOCAL_PENDING"))
         return released
@@ -1680,8 +1689,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                     val file=root.resolve("host-exit-proof.json")
                     val proof=if(file.isRegularFile(LinkOption.NOFOLLOW_LINKS) && file.fileSize()<=65536)runCatching {mapper.readValue<HostedExitProof>(file.readText())}.getOrNull() else null
                     val candidate=proof?.takeIf {it.matches(current)}
-                    if(candidate==null){hostExitWarning(id,"HOST_EXIT_MISSING_PROOF","EXIT_UNACKED · 정확한 PID/시작 시각 및 이전 실행 토큰 증거 없음. 기존 파일과 상주 종료 기록을 보존했습니다. 관리자 진단이 필요합니다.");return@synchronized}
-                    if(dirty(id).exists() || snapshots(id).list().isNotEmpty() || listOf("folder-import.pending","local-stop.ack-pending.json","upload.pending","install-sync.pending").any {root.resolve(it).exists(LinkOption.NOFOLLOW_LINKS)} || localEdits(id).exists()){
+                    if(candidate==null){recoverUnproven(service,current);return@synchronized}
+                    if(dirty(id).exists() || snapshots(id).list().isNotEmpty() || listOf("folder-import.pending","local-stop.ack-pending.json","upload.pending","install-sync.pending").any {root.resolve(it).exists(LinkOption.NOFOLLOW_LINKS)} || storedConfig(id)?.syncEnabled()!=false && localEdits(id).exists()){
                         hostExitWarning(id,"HOST_EXIT_LOCAL_PENDING","EXIT_UNACKED · 실행기에 미완료 파일 인계 표시가 남아 있습니다. 원본·전송 기록을 보존하고 정상 인계를 기다립니다.");return@synchronized
                     }
                     val check=http("POST","/api/runners/transfer/$id/host-exit-confirm",HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(candidate)),"application/json",Duration.ofSeconds(8))
@@ -1700,8 +1709,46 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             }
         }
     }
-    private fun hostExitWarning(id:String,reason:String,message:String){
-        send(RunnerMessage("host-exit-status",id,state=reason))
+    /**
+     * Nothing here names this ended process any more. It is released only when the manager has both the receipt of the files of its run and
+     * the record of its end; while the manager still waits for that run, the lost marker is written again and the files go the normal way.
+     * Called with the operation lock held.
+     */
+    private fun recoverUnproven(service:HostedGames,row:HostInstanceStatus) {
+        val id=row.id;val root=instanceRoot(id)
+        fun missing(what:String)=hostExitWarning(id,"HOST_EXIT_MISSING_PROOF","EXIT_UNACKED · 이전 게임(PID ${row.pid})의 파일이 모두 인계됐는지 확인되지 않아 시작을 막아 두었습니다 ($what). 파일과 기록은 그대로입니다. 관리웹의 파일 인계 복구에서 모자란 것을 확인하세요.",what)
+        if(dirty(id).exists() || listOf("folder-import.pending","local-stop.ack-pending.json","upload.pending","install-sync.pending").any {root.resolve(it).exists(LinkOption.NOFOLLOW_LINKS)}) {
+            hostExitWarning(id,"HOST_EXIT_LOCAL_PENDING","EXIT_UNACKED · 실행기에 미완료 파일 인계 표시가 남아 있습니다. 원본·전송 기록을 보존하고 정상 인계를 기다립니다.");return
+        }
+        val handle=ProcessHandle.of(row.pid).orElse(null)
+        val started=handle?.info()?.startInstant()?.map {it.toEpochMilli()}?.orElse(null)
+        if(row.exitCode==null || HostLifecycle.possiblySameProcess(handle?.isAlive==true,row.startMillis,started)){missing("PROCESS_UNCLEAR");return}
+        val claim=HostedExitClaim(row.pid,row.startMillis,row.exitCode,storedConfig(id)?.runToken)
+        val response=http("POST","/api/runners/transfer/$id/host-exit-unproven",HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(claim)),"application/json",Duration.ofSeconds(8))
+        if(response.statusCode() in setOf(404,405)){missing("MANAGER_TOO_OLD");return}
+        check(response.statusCode()==200)
+        val answer=mapper.readTree(response.body());val verdict=answer.path("answer").asText()
+        // File sync can be switched while no game runs, and only the next start tells this runner. Until then its copies and edits would wait for nothing.
+        if(!answer.path("syncEnabled").asBoolean(true))configs.computeIfPresent(id) {_,cfg->
+            if(cfg.fileSyncEnabled==false)cfg else cfg.copy(fileSyncEnabled=false).also {atomicText(root.resolve("instance.json"),mapper.writeValueAsString(it))}
+        }
+        if(verdict==HostedExitAnswer.HAND_OVER) {
+            persistHostedExitProof(dirty(id),"${row.pid}|${row.startMillis}")
+            hostExitWarning(id,"HOST_EXIT_LOCAL_PENDING","EXIT_UNACKED · 관리 서버가 이 실행의 종료를 아직 기다립니다. 없어진 인계 표시를 다시 만들고 파일 인계를 시작합니다.")
+            workers.submit {uploadStopped(id)};return
+        }
+        if(verdict!=HostedExitAnswer.RELEASE){missing(verdict.takeIf {it in HostedExitAnswer.MISSING} ?: "MANAGER_TOO_OLD");return}
+        // Without file sync this folder is the original, and the next start does not replace anything in it.
+        if(storedConfig(id)?.syncEnabled()!=false && (localEdits(id).exists() || snapshots(id).list().isNotEmpty())) {
+            hostExitWarning(id,"HOST_EXIT_LOCAL_PENDING","EXIT_UNACKED · 실행기에 미완료 파일 인계 표시가 남아 있습니다. 원본·전송 기록을 보존하고 정상 인계를 기다립니다.");return
+        }
+        if(!service.release(row))return
+        hostExitWarnings.remove(id)
+        send(RunnerMessage("host-exit-status",id,state="CLEAR"))
+        send(RunnerMessage("log",id,"output",version(),"이전 게임(PID ${row.pid})의 파일이 모두 인계된 것을 관리 서버의 기록으로 확인해 남아 있던 종료 기록을 정리했습니다. 이제 시작할 수 있습니다. 서버 파일은 변경하지 않았습니다."))
+    }
+    private fun hostExitWarning(id:String,reason:String,message:String,missing:String?=null){
+        send(RunnerMessage("host-exit-status",id,state=reason,detail=missing))
         if(hostExitWarnings.put(id,message)!=message)send(RunnerMessage("log",id,"warn",version(),message))
     }
     private fun recoverStates() {

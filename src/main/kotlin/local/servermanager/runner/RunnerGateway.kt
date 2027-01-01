@@ -259,7 +259,7 @@ class RunnerGateway(private val registry:RunnerRegistry,private val manager:Serv
                 if(registry.active(id)?.allowedInstanceIds?.contains(instance)==true && event.state in setOf("CLEAR","HOST_EXIT_MISSING_PROOF","HOST_EXIT_MANAGER_UNCONFIRMED","HOST_EXIT_VERIFICATION_FAILED","HOST_EXIT_LOCAL_PENDING"))runCatching {
                     require(manager.instance(instance).runnerId==id)
                     val path=manager.profileDir(instance).resolve("host-exit-diagnostic.json")
-                    if(event.state=="CLEAR")java.nio.file.Files.deleteIfExists(path) else atomicText(path,mapper.writeValueAsString(HostedExitDiagnostic(id,event.state!!)))
+                    if(event.state=="CLEAR")java.nio.file.Files.deleteIfExists(path) else atomicText(path,mapper.writeValueAsString(HostedExitDiagnostic(id,event.state!!,event.detail?.takeIf {it in HostedExitAnswer.MISSING})))
                 }
             }
             "handoff-report" -> event.instanceId?.let {instance->
