@@ -20,7 +20,8 @@ object LogNoise {
 }
 
 /** Raw files only. Neither parsed logs nor indexes are written to disk. */
-class LogFiles(private val directory: Path,private val serverDirectory:Path=directory.resolve("server")) {
+class LogFiles(private val directory: Path,private val serverDirectory:Path=directory.resolve("server"),
+        private val attributes:(Path)->BasicFileAttributes={Files.readAttributes(it,BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)}) {
     data class Entry(val path:String,val name:String,val size:Long,val modifiedAt:String,val compressed:Boolean)
     data class Line(val seq:Long,val time:String?,val kind:String,val text:String)
     /** [no] counts only lines that are not dropped as noise, starting at 1. */
@@ -51,7 +52,7 @@ class LogFiles(private val directory: Path,private val serverDirectory:Path=dire
     }
     fun page(name:String,offset:Long=0,limit:Int=300,expectedRevision:String?=null):Page {
         require(offset>=0 && limit in 1..500) { "로그 조회 범위를 확인하세요" }
-        val p=resolve(name);val attrs=Files.readAttributes(p,BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+        val p=resolve(name);val attrs=attributes(p)
         val revision="${attrs.fileKey()}:${attrs.size()}:${attrs.lastModifiedTime()}"
         check(expectedRevision==null || revision==expectedRevision) { "로그 파일이 변경되었습니다. 다시 불러오세요." }
         val gzip=name.endsWith(".gz")
@@ -132,7 +133,7 @@ class LogFiles(private val directory: Path,private val serverDirectory:Path=dire
         require(from>=1 && limit in 1..500 && (query?.length ?: 0)<=200) { "로그 조회 범위를 확인하세요" }
         if(name=="live.log" && !directory.resolve(name).exists(LinkOption.NOFOLLOW_LINKS))return Window(emptyList(),0,0,0,null)
         val p=resolve(name);val gzip=name.endsWith(".gz")
-        val attrs=Files.readAttributes(p,BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+        val attrs=attributes(p)
         val index=index(p,gzip,attrs);val total:Long;val offsets:List<Long>
         synchronized(index){total=index.lines+(if(index.tail)1 else 0);offsets=ArrayList(index.offsets)}
         val needle=query?.trim()?.lowercase()?.takeIf {it.isNotEmpty()}

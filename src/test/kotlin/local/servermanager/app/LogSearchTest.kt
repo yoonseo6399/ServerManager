@@ -42,6 +42,16 @@ class LogSearchTest {
         search.cancel(first.id);assertFailsWith<IllegalStateException>{search.view(first.id)}
         assertFailsWith<IllegalArgumentException>{search.start(LogSearch.Request("../console.log","x"))}
     }
+    @Test fun `a longer log of the next run ends the search also where the new file inherits the creation time`() {
+        for(attributes in listOf(null,::windowsAttributes)) {
+            directory.resolve("live.log").writeText("needle of the first run\n")
+            val search=if(attributes==null)LogSearch(directory) else LogSearch(directory,attributes=attributes)
+            val first=search.start(LogSearch.Request("live.log","needle"));assertEquals("needle of the first run",completed(search,first.id).rows.single().text)
+            directory.resolve("live.log").appendText("needle again\n");assertEquals("needle of the first run",search.view(first.id).rows.single().text,"a log that only grew stays valid")
+            directory.resolve("next").writeText("other words of the next run\n".repeat(50));java.nio.file.Files.move(directory.resolve("next"),directory.resolve("live.log"),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            assertFailsWith<IllegalStateException>{search.view(first.id)}
+        }
+    }
     @Test fun `files without native keys remain searchable but creation identity changes invalidate snapshots`() {
         directory.resolve("console.log").writeText("needle\n")
         var generation=java.nio.file.attribute.FileTime.fromMillis(123L)
