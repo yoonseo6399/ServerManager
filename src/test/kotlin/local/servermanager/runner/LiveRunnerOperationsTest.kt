@@ -22,13 +22,18 @@ class LiveRunnerOperationsTest {
         val store=StoppedSnapshots(temp.resolve("copies"));val first=store.capture(source,"run-1",RunnerExitReport(1),"rev-1")
         source.resolve("world/data.txt").writeText("new running world")
         assertEquals("stopped world",first.path.resolve("server/world/data.txt").readText())
-        assertNotEquals(Files.getAttribute(source.resolve("world/data.txt"),"basic:fileKey"),Files.getAttribute(first.path.resolve("server/world/data.txt"),"basic:fileKey"))
+        val key=Files.getAttribute(source.resolve("world/data.txt"),"basic:fileKey")
+        if(key!=null)assertNotEquals(key,Files.getAttribute(first.path.resolve("server/world/data.txt"),"basic:fileKey"))
+        first.path.resolve("server/world/data.txt").writeText("changed in the copy");assertEquals("new running world",source.resolve("world/data.txt").readText())
         val second=store.capture(source,"run-2",RunnerExitReport(0),"rev-2")
         val restored=StoppedSnapshots(temp.resolve("copies")).list()
         assertEquals(listOf(first.ready,second.ready),restored.map {it.ready})
         store.remove(first);assertEquals("new running world",store.list().single().path.resolve("server/world/data.txt").readText())
+    }
+    @Test fun `a server with a link is not copied`() {
+        val source=temp.resolve("source").createDirectory();source.resolve("data.txt").writeText("world");val store=StoppedSnapshots(temp.resolve("copies"));store.capture(source,"run-1",null,null)
         val outside=temp.resolve("outside").also {it.writeText("private")};Files.createSymbolicLink(source.resolve("link"),outside)
-        assertFails {store.capture(source,"run-3",null,null)};assertEquals(1,store.list().size)
+        assertFails {store.capture(source,"run-2",null,null)};assertEquals(1,store.list().size)
     }
     @Test fun `live files and mods preserve originals reject stale edits and enforce root`() {
         val base=temp.resolve("server").createDirectory();base.resolve("mods").createDirectory().resolve("sample.jar").writeText("jar fixture")

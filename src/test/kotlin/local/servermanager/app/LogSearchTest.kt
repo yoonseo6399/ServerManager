@@ -76,6 +76,14 @@ class LogSearchTest {
         assertEquals("current\n",LiveConsole.open(directory,"100:one").readText())
         assertEquals("",LiveConsole.open(directory,"101:two",true).readText());assertEquals("old history\n",directory.resolve("console.log").readText())
     }
+    @Test fun `a start replaces the live log while somebody reads the old one`() {
+        val live=LiveConsole.open(directory,"100:one",true);live.writeText("first run\n")
+        java.nio.file.Files.newInputStream(live,java.nio.file.LinkOption.NOFOLLOW_LINKS).use {reader->
+            assertEquals('f'.code,reader.read())
+            assertEquals("",LiveConsole.open(directory,"101:two",true).readText())
+            assertEquals("irst run\n",reader.readBytes().decodeToString())
+        }
+    }
     @Test fun `fast-exiting process keeps one session identity even when process info is unavailable`() {
         val process=org.mockito.Mockito.mock(Process::class.java);org.mockito.Mockito.`when`(process.pid()).thenReturn(321L);org.mockito.Mockito.`when`(process.info()).thenThrow(IllegalStateException("already exited"))
         directory.resolve("console.log").writeText("--- 2026-11-21T10:00:00Z ---\nprevious session\n")

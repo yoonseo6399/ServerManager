@@ -216,6 +216,10 @@ class ModManagementTest {
         val target=temp.resolve("sandbox");ModFiles.sandbox(source,target)
         assertFalse(target.resolve("saves").exists());assertFalse(target.resolve("other-world").exists());assertFalse(target.resolve("world.zip").exists())
         target.resolve("config/settings.txt").writeText("test change");assertEquals("original",source.resolve("config/settings.txt").readText())
+    }
+    @Test fun `sandbox refuses a server with a link`() {
+        val source=temp.resolve("source").createDirectory();source.resolve("config").createDirectory().resolve("settings.txt").writeText("original")
+        ModFiles.sandbox(source,temp.resolve("good-sandbox"))
         Files.createSymbolicLink(source.resolve("link"),source.resolve("config"));assertFails {ModFiles.sandbox(source,temp.resolve("bad-sandbox"))}
     }
 }

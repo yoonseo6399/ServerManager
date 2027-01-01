@@ -20,12 +20,20 @@ class RunnerWorkspaceTest {
         service.execute(WorkspaceRequest("LOG_SEARCH_CANCEL",config,uploadId=start.id));assertEquals(0,writes)
         assertFailsWith<IllegalStateException>{service.execute(WorkspaceRequest("RUNTIME_START",config,data="{}"))};assertEquals(0,writes)
     }
-    @Test fun `file access is rooted blocks links and traversal and refuses mutation while running`() {
+    @Test fun `file access never follows a link out of the server`() {
         val base=temp.resolve("server").createDirectory();val outside=temp.resolve("private.txt").also {it.writeText("secret")};Files.createSymbolicLink(base.resolve("link"),outside)
+        val service=RunnerWorkspace(base,temp.resolve("history")){}
+        fun call(op:String,path:String="")=service.execute(WorkspaceRequest(op,config,path))
+        val list=jacksonObjectMapper().valueToTree<com.fasterxml.jackson.databind.JsonNode>(call("LIST"));assertEquals(0,list.path("entries").size())
+        for(path in listOf("link","link/other"))assertFails {call("STAT",path)}
+        assertFails {call("DELETE","")};assertTrue(base.isDirectory());assertEquals("secret",outside.readText())
+    }
+    @Test fun `file access is rooted blocks traversal and refuses mutation while running`() {
+        val base=temp.resolve("server").createDirectory();val outside=temp.resolve("private.txt").also {it.writeText("secret")}
         var running=false;val service=RunnerWorkspace(base,temp.resolve("history")){check(!running)}
         fun call(op:String,path:String="")=service.execute(WorkspaceRequest(op,config,path))
         val list=jacksonObjectMapper().valueToTree<com.fasterxml.jackson.databind.JsonNode>(call("LIST"));assertEquals(0,list.path("entries").size())
-        for(path in listOf("../private.txt","/private.txt","link","link/other","a/../../private.txt"))assertFails {call("STAT",path)}
+        for(path in listOf("../private.txt","/private.txt","a/../../private.txt"))assertFails {call("STAT",path)}
         call("MKDIR","config");assertTrue(base.resolve("config").isDirectory());running=true
         assertFailsWith<IllegalStateException>{call("DELETE","config")};assertFailsWith<IllegalStateException>{call("WRITE_BEGIN","other.txt")};running=false
         assertFails {call("DELETE","")};assertTrue(base.isDirectory());assertEquals("secret",outside.readText())

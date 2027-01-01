@@ -54,18 +54,21 @@ class LogFilesTest {
         val second=logs.page("server/logs/old.log.gz",first.nextOffset!!,2,first.revision)
         assertEquals(listOf("셋째 줄"),second.events.map { it.text });assertNull(second.nextOffset)
     }
-    @Test fun `rejects changed files traversal links and oversized lines`() {
+    @Test fun `rejects changed files traversal and oversized lines`() {
         val log=dir.resolve("console.log");log.writeText("a\nb\n")
         val logs=LogFiles(dir);val first=logs.page("console.log",0,1)
         log.appendText("changed\n")
         assertFailsWith<IllegalStateException>{logs.page("console.log",first.nextOffset!!,1,first.revision)}
         assertFailsWith<IllegalArgumentException>{logs.page("../console.log")}
-        val folder=dir.resolve("server/logs").createDirectories();Files.createSymbolicLink(folder.resolve("linked.log"),log)
-        assertFalse(logs.list().any { it.path.contains("linked") })
-        assertFailsWith<IllegalArgumentException>{logs.page("server/logs/linked.log")}
         assertFailsWith<IllegalArgumentException>{logs.page("console.log",-1)}
         log.writeText("x".repeat(1024*1024+1))
         assertFailsWith<IllegalArgumentException>{logs.page("console.log")}
+    }
+    @Test fun `links are neither listed nor read`() {
+        val log=dir.resolve("console.log");log.writeText("a\nb\n");val logs=LogFiles(dir)
+        val folder=dir.resolve("server/logs").createDirectories();Files.createSymbolicLink(folder.resolve("linked.log"),log)
+        assertFalse(logs.list().any { it.path.contains("linked") })
+        assertFailsWith<IllegalArgumentException>{logs.page("server/logs/linked.log")}
     }
     @Test fun `window numbers lines, skips noise and searches the whole file`() {
         val noise="[00:03:30] [Server thread/INFO] [STDOUT/]: [com.defpwoq.createarms.block.MunitionRackBlockEntity:serverTick:254]: [MunitionRackDebug] No SHIP_MISSILE block found"

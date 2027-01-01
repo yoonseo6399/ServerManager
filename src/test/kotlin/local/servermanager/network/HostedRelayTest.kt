@@ -55,7 +55,8 @@ class HostedRelayTest {
         // Fake "Minecraft": a hosted process that reports ready, plus a TCP echo on the game port.
         val echo=localServer().track();Thread.ofVirtual().start {while(!echo.isClosed){val s=runCatching {echo.accept()}.getOrNull() ?: break;Thread.ofVirtual().start {runCatching {val i=s.getInputStream();val o=s.getOutputStream();val b=ByteArray(65536);while(true){val n=i.read(b);if(n<0)break;o.write(b,0,n);o.flush()}}}}}
         val seed=GameHostClient.connect(agentHome,"seed").track()
-        seed.start(inst,listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",gameDir.toString(),"chatter"),gameDir,System.getenv(),port=echo.localPort);seed.close()
+        seed.start(inst,listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",gameDir.toString(),"chatter"),gameDir,System.getenv(),port=echo.localPort)
+        await("game ready"){seed.status().single {it.id==inst}.ready};seed.close()
         val gamePort=freePort();val securePort=freePort()
         val homes=mapOf(relayId to relayHome,agentId to agentHome)
         val clients=ConcurrentHashMap<String,GameHostClient>()
@@ -135,6 +136,7 @@ class HostedRelayTest {
         val started=clients.getValue(agentId).start(inst,listOf(javaBin(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",gameDir.toString(),"chatter"),gameDir,System.getenv()+env.filterKeys {it.startsWith("SM_")},port=echo.localPort)
         try {
             await("UDP-ready host",tick={manager.reconcile()},why={"relay ${manager.diagnostics(relayId)}, game runner ${manager.diagnostics(agentId)}"}){manager.isReady(relayId)}
+            await("game ready"){clients.getValue(agentId).status().single {it.id==inst}.ready}
             Socket("127.0.0.1",gamePort).use {player->
                 player.soTimeout=4000;val hello=handshake(host);player.getOutputStream().write(hello);player.getOutputStream().flush();assertContentEquals(hello,player.getInputStream().readNBytes(hello.size))
                 val token=UUID.randomUUID().toString()
