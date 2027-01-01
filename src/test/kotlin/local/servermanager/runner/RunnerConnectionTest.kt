@@ -36,13 +36,23 @@ class RunnerConnectionTest {
     private val id="55555555-5555-5555-5555-555555555555"
     private val mapper=jacksonObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,false)
     private val closing=mutableListOf<AutoCloseable>()
-    @AfterEach fun cleanup(){closing.reversed().forEach {runCatching {it.close()}}}
+    private val connections=mutableListOf<Thread>()
+    private val agents=mutableListOf<RunnerAgent>()
+    /** Losing the connection makes the agent write its log once more. That must be over before JUnit deletes the folder. */
+    @AfterEach fun cleanup() {
+        closing.reversed().forEach {runCatching {it.close()}}
+        connections.forEach {it.join(5000)}
+        agents.forEach {agent->
+            agent.read<DirectRelayRunnerRole>("directRelay").close()
+            agent.read<java.util.concurrent.ExecutorService>("workers").let {it.shutdown();it.awaitTermination(5,TimeUnit.SECONDS)}
+        }
+    }
     private fun <T:AutoCloseable> T.track():T{closing.add(this);return this}
     private fun await(message:String,seconds:Long=8,condition:()->Boolean){val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(seconds);while(!condition()){assertTrue(System.nanoTime()<end,message);Thread.sleep(20)}}
     private fun field(name:String)=RunnerAgent::class.java.getDeclaredField(name).also {it.isAccessible=true}
     @Suppress("UNCHECKED_CAST") private fun <T> RunnerAgent.read(name:String)=field(name).get(this) as T
     private val key by lazy {Base64.getUrlEncoder().withoutPadding().encodeToString(KeyPairGenerator.getInstance("Ed25519").generateKeyPair().private.encoded)}
-    private fun agent(url:String,home:Path=this.home)=RunnerAgent(home,RunnerIdentity(url,"device","fixture",key,"MAC"))
+    private fun agent(url:String,home:Path=this.home)=RunnerAgent(home,RunnerIdentity(url,"device","fixture",key,"MAC")).also {agents.add(it)}
 
     /**
      * A manager that starts again uses its old port. A process that the agent starts in that moment (it asks every Java for its version)
@@ -99,7 +109,7 @@ class RunnerConnectionTest {
     /** Runs the agent's connection the way its main loop does and keeps how it ended. */
     private inner class Connection(agent:RunnerAgent) {
         val failure=AtomicReference<Throwable?>()
-        private val worker=thread(isDaemon=true){try {agent.connectLoop()} catch(e:Throwable){failure.set(e)}}
+        private val worker=thread(isDaemon=true){try {agent.connectLoop()} catch(e:Throwable){failure.set(e)}}.also {connections.add(it)}
         fun open()=worker.isAlive
     }
 
