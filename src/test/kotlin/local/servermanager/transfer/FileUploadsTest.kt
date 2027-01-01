@@ -152,9 +152,9 @@ class FileUploadsTest {
   assertEquals(listOf("last.jar"),base.resolve("mods").listDirectoryEntries().map {it.name})
  }
  @Test fun `a runner that looks connected but takes nothing is not asked in a tight loop`() {
-  var attempts=0;hook={if(it.op=="WRITE_BEGIN"){attempts++;throw RunnerUnavailable("실행기 연결을 확인하세요")}}
-  val s=create("NEW".toByteArray());uploads.complete(owner,id,s.token);await(s.token,"QUEUED");Thread.sleep(300);assertEquals(1,attempts)
-  uploads.resume();val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);while(attempts<2)assertTrue(System.nanoTime()<end);await(s.token,"QUEUED");Thread.sleep(300);assertEquals(2,attempts)
+  val attempts=java.util.concurrent.atomic.AtomicInteger();hook={if(it.op=="WRITE_BEGIN"){attempts.incrementAndGet();throw RunnerUnavailable("실행기 연결을 확인하세요")}}
+  val s=create("NEW".toByteArray());uploads.complete(owner,id,s.token);await(s.token,"QUEUED");Thread.sleep(300);assertEquals(1,attempts.get())
+  uploads.resume();val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);while(attempts.get()<2){assertTrue(System.nanoTime()<end,"no second attempt");Thread.sleep(5)};await(s.token,"QUEUED");Thread.sleep(300);assertEquals(2,attempts.get())
   hook={};uploads.resume();await(s.token,"COMPLETE");assertEquals("NEW",base.resolve("mods/mod.jar").readText())
  }
  @Test fun `a connection lost while the file is being applied is reported and never sent again`() {

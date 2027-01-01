@@ -11,6 +11,8 @@ import kotlin.io.path.*
  * Forge 47.4.29 server and then stays alive because of a non-daemon thread, as it happened with an unfinished pregeneration.
  */
 object StopFixtureMain {
+    /** Like a real server for as long as it lives. Held by a variable only, the next garbage collection would close the file and free the lock. */
+    @Volatile private var held:Any?=null
     fun shutdown(world:String="world")=listOf("Stopping the server","Stopping server","Saving players","Saving worlds",
         "Saving chunks for level 'ServerLevel[$world]'/minecraft:overworld","ThreadedAnvilChunkStorage ($world): All chunks are saved",
         "ThreadedAnvilChunkStorage (DIM1): All chunks are saved",StopFixture.SAVED)
@@ -20,7 +22,7 @@ object StopFixtureMain {
         val mode=args.getOrNull(1) ?: dir.resolve("mode.txt").readText().trim()
         dir.resolve("launches.txt").writeText(ProcessHandle.current().pid().toString()+"\n",options=arrayOf(CREATE,APPEND))
         val world=dir.resolve("world");world.resolve("region").createDirectories();world.resolve("level.dat").writeText("fixture")
-        val channel=FileChannel.open(world.resolve("session.lock"),CREATE,WRITE);val lock=channel.tryLock() ?: error("world is already open")
+        val channel=FileChannel.open(world.resolve("session.lock"),CREATE,WRITE);val lock=channel.tryLock() ?: error("world is already open");held=channel to lock
         if(mode=="ignore")Runtime.getRuntime().addShutdownHook(Thread {Thread.sleep(Long.MAX_VALUE)})
         println("[12:00:00] [Server thread/INFO] [minecraft/DedicatedServer]: Done (1.0s)! For help, type \"help\"")
         val input=System.`in`.bufferedReader()
