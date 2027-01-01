@@ -145,7 +145,9 @@ class StopAfterSavePathTest {
         }
         http.start();cleanup.addLast {http.stop(0);transfer.close()}
         val agent=RunnerAgent(agentHome,RunnerIdentity("http://127.0.0.1:${http.address.port}","runner","fixture","unused","MAC"))
-        cleanup.addLast {field<Map<String,Process>>(agent,"processes").values.forEach {it.destroyForcibly().waitFor(5,TimeUnit.SECONDS)};agent.shutdownGracefully()}
+        cleanup.addLast {field<Map<String,Process>>(agent,"processes").values.forEach {it.destroyForcibly().waitFor(5,TimeUnit.SECONDS)};agent.shutdownGracefully()
+            // The runner still notes how the game ended. The folder is deleted after this.
+            field<java.util.concurrent.ExecutorService>(agent,"workers").awaitTermination(20,TimeUnit.SECONDS)}
         RunnerAgent::class.java.getDeclaredField("sessionToken").also {it.isAccessible=true}.set(agent,"session")
         val toRunner=Executors.newSingleThreadExecutor();val toManager=Executors.newSingleThreadExecutor();cleanup.addLast {toRunner.shutdownNow();toManager.shutdownNow()}
         val socket=mock(WebSocket::class.java);field<AtomicReference<WebSocket?>>(agent,"connection").set(socket)

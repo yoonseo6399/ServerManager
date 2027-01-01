@@ -52,7 +52,11 @@ class StartDuringHostReplacementTest {
     }
     private fun start():Thread {val raw=mapper.writeValueAsString(config);val method=RunnerAgent::class.java.getDeclaredMethod("beginStart",String::class.java,String::class.java).also {it.isAccessible=true};return thread {method.invoke(agent,id,raw)}}
     private fun failures()=sent.filter {it.type=="state" && it.state in setOf("START_FAILED","SYNC_FAILED")}
-    @AfterEach fun end() {processes.values.toList().forEach {p->p.destroyForcibly();p.waitFor(5,TimeUnit.SECONDS)};agent.shutdownGracefully()}
+    @AfterEach fun end() {
+        processes.values.toList().forEach {p->p.destroyForcibly();p.waitFor(5,TimeUnit.SECONDS)};agent.shutdownGracefully()
+        // The runner still notes how the game ended. The folder is deleted after this.
+        assertTrue(field<java.util.concurrent.ExecutorService>("workers").awaitTermination(20,TimeUnit.SECONDS),"the runner is still at work")
+    }
 
     @Test @Timeout(60) fun `a start waits for the exchange and then runs once`() {
         config;set("hostReplacing",true);val started=start()
