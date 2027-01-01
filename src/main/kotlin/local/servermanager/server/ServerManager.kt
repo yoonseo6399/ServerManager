@@ -959,6 +959,11 @@ class ServerManager {
             notifyRemoteExit(id,exit," 종료는 확인됐으며 파일 동기화는 별도로 진행합니다.",if(!requested)r.exitError else null)
         }
     }
+    fun settingsForRunner(id:String,runnerId:String):Instance {
+        val i=instance(id);require(i.runnerId==runnerId);val r=runtime(id)
+        // A mod check runs in a folder of its own, which these settings would not name.
+        return synchronized(r) {check(!r.diagnosticActive && r.diagnosticSession==null) {"모드 검사가 끝난 뒤 다시 확인하세요"};i.copy(runToken=runToken(id))}
+    }
     /** Runs that this runner was asked for and whose outcome is not known after the connection was gone, with their tokens. */
     fun unresolvedRuns(runnerId:String):Map<String,String?> = instances.values.filter {it.runnerId==runnerId}.mapNotNull {i->
         val r=runtime(i.id);synchronized(r) {

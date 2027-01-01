@@ -304,4 +304,12 @@ class LostExitRecordTest {
         await("the files arrive: ${w.sent.takeLast(4)}"){w.upload();w.central()=="here" && !w.profile.resolve("remote-lease").exists() && !w.manager.backgroundPending(w.id)}
         assertFalse(w.file("dirty").exists());w.leave();w.startsAgain()
     }}
+    @Test fun `settings that the runner can no longer read come back from the manager`() {World().use {w->
+        w.endUnseen(w.play(),hostSaw=false);val run=w.profile.resolve("remote-run").readText();val played=w.world.readText();w.emptied("instance.json");w.runner()
+        fun restore()=RunnerAgent::class.java.getDeclaredMethod("restoreSettings",String::class.java).also {it.isAccessible=true}.invoke(w.running,w.id)
+        w.refused["settings"]=500;restore();w.upload();assertTrue(w.file("dirty").exists());assertEquals("",w.file("instance.json").readText())
+        w.refused.clear();restore();assertEquals(run,mapper.readValue<Instance>(w.file("instance.json").readText()).runToken);assertTrue(w.file("instance.json.damaged").exists())
+        await("the files arrive: ${w.sent.takeLast(4)}"){w.upload();w.central()==played && !w.profile.resolve("remote-lease").exists() && !w.manager.backgroundPending(w.id)}
+        assertFails {w.manager.settingsForRunner(w.id,"another")};w.leave();w.startsAgain()
+    }}
 }

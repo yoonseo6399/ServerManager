@@ -441,6 +441,11 @@ class RunnerTransferApi(private val transfer:RunnerTransfer,private val gateway:
         check(runnerId,token,instanceId);return mapOf("confirmed" to (!tasks.busy(instanceId) && manager.confirmHostedExit(instanceId,runnerId,proof)))
     }
     /** For a runner whose records of an ended game are gone; managers up to 0.7.0-beta.68 do not know this question. */
+    /** The settings of the last start once more, for a runner that lost its copy of them while files of that run wait there. */
+    @GetMapping("/{instanceId}/settings") fun settings(@PathVariable instanceId:String,
+        @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Instance {
+        check(runnerId,token,instanceId);return manager.settingsForRunner(instanceId,runnerId)
+    }
     @PostMapping("/{instanceId}/host-exit-unproven") fun hostExitUnproven(@PathVariable instanceId:String,@RequestBody claim:HostedExitClaim,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):HostedExitAnswer {
         check(runnerId,token,instanceId)

@@ -430,6 +430,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             if(sessionToken!=null) home.resolve("instances").takeIf { it.exists() }?.let { root -> Files.list(root).use { dirs -> dirs.filter(::awaitsHandoff).forEach { dir ->
                 val id=dir.fileName.toString()
                 configs[id] ?: runCatching { mapper.readValue<Instance>(dir.resolve("instance.json").readText()) }.getOrNull()?.let { configs[id]=it }
+                if(configs[id]==null)workers.submit {if(restoreSettings(id) && configs[id]!=null)uploadStopped(id)}
                 if(configs[id]!=null) {
                     if(orphanAlive(id))send(RunnerMessage("state",id,"UNKNOWN",version(),"실행기 재시작 전 프로세스가 실행 중이어서 데이터 인계를 보류합니다"))
                     else workers.submit { uploadStopped(id) }
@@ -1355,6 +1356,25 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
             atomicText(root.resolve("local-stop.ack-pending.json"),mapper.writeValueAsString(exit.copy(runToken=storedConfig(id)?.runToken)))
         }
     }
+    /**
+     * Files wait here for a server whose settings cannot be read. Without them they would wait for ever; the manager has the same settings.
+     * True when the files may be handed over: with the settings, or to an older manager that cannot give them, as before.
+     */
+    private fun restoreSettings(id:String):Boolean {
+        return runCatching {synchronized(operationLocks.computeIfAbsent(id){Any()}) {
+            if(storedConfig(id)!=null)return true
+            if(id in preparing || sessionToken==null)return false
+            val answer=http("GET","/api/runners/transfer/$id/settings")
+            if(answer.statusCode() in setOf(404,405))return true
+            if(answer.statusCode()!=200)return false // Asked again with the next round.
+            val instance=mapper.readValue<Instance>(answer.body());require(instance.id==id && instance.runnerId==identity.id && instance.diagnosticSession==null)
+            val file=instanceRoot(id).resolve("instance.json")
+            if(file.exists(LinkOption.NOFOLLOW_LINKS))replaceDurably(file,instanceRoot(id).resolve("instance.json.damaged"))
+            atomicText(file,mapper.writeValueAsString(instance));configs[id]=instance
+            send(RunnerMessage("log",id,"warn",version(),"읽을 수 없는 서버 설정 기록을 관리 서버의 설정으로 다시 만들었습니다. 이어서 파일을 인계합니다. 서버 파일은 변경하지 않았습니다."))
+            true
+        }}.getOrDefault(false)
+    }
     private fun uploadSnapshots(id:String) {
         // Direct reconnect/edit-triggered uploads must respect the same explicit OFF policy.
         val config=storedConfig(id) ?: return
@@ -1515,6 +1535,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         } finally {uploading.remove(id)}}
     }
     private fun uploadStopped(id:String) {
+        // Without the settings it is not known whether the files of this server may leave this computer.
+        if(storedConfig(id)==null && !restoreSettings(id))return
         if(storedConfig(id)?.fileSyncEnabled==false){finishLocalStop(id);return}
         if(copiesWaiting(id) || runCatching {backgroundEnabled(id)}.getOrDefault(false)){uploadSnapshots(id);return}
 

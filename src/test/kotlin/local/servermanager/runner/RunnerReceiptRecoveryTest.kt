@@ -16,11 +16,13 @@ import kotlin.test.*
 class RunnerReceiptRecoveryTest {
     @TempDir lateinit var home:Path
     private fun field(agent:RunnerAgent,name:String)=RunnerAgent::class.java.getDeclaredField(name).also {it.isAccessible=true}
+    /** Every start writes this. Without it the runner does not know whether the files may be uploaded and asks the manager first. */
+    private fun settings(folder:Path)=folder.resolve("instance.json").writeText(jacksonObjectMapper().writeValueAsString(Instance(folder.name,"fixture",loaderVersion="1",port=25565,memoryMb=512,javaPath="java",runnerId="device")))
     @Test fun `real HTTP 503 keeps dirty and receipt then verified retry clears them without reupload`() {
         val id="11111111-1111-1111-1111-111111111111";val transfer="22222222-2222-2222-2222-222222222222"
         val folder=home.resolve("instances/$id").createDirectories();val base=folder.resolve("server").createDirectory()
         base.resolve("world.dat").writeBytes(ByteArray(2*1024*1024){(it%251).toByte()})
-        folder.resolve("dirty").writeText("${ProcessHandle.current().pid()}|0");folder.resolve("upload.pending").writeText(transfer)
+        settings(folder);folder.resolve("dirty").writeText("${ProcessHandle.current().pid()}|0");folder.resolve("upload.pending").writeText(transfer)
         val manifest=FileInventory.collect(base).let {(f,d)->RunnerFileManifest(f,d)}
         val requests=java.util.concurrent.CopyOnWriteArrayList<String>();var pending=true;var verifying=1
         val server=HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
@@ -54,7 +56,7 @@ class RunnerReceiptRecoveryTest {
     @Test fun `stopped upload shares the start operation lock and retains dirty until verification completes`() {
         val id="33333333-3333-3333-3333-333333333333";val receipt="44444444-4444-4444-4444-444444444444"
         val folder=home.resolve("instances/$id").createDirectories();folder.resolve("server").createDirectory()
-        folder.resolve("dirty").writeText("${ProcessHandle.current().pid()}|0");folder.resolve("upload.pending").writeText(receipt)
+        settings(folder);folder.resolve("dirty").writeText("${ProcessHandle.current().pid()}|0");folder.resolve("upload.pending").writeText(receipt)
         val agent=RunnerAgent(home,RunnerIdentity("http://127.0.0.1:1","device","fixture","unused","MAC"))
         field(agent,"sessionToken").set(agent,"fixture-session")
         @Suppress("UNCHECKED_CAST") val locks=field(agent,"operationLocks").get(agent) as java.util.concurrent.ConcurrentHashMap<String,Any>
