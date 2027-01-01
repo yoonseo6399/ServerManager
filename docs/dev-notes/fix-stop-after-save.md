@@ -1,4 +1,4 @@
-상태: 0.7.0-beta.67 위로 옮김, 옮긴 코드는 아직 컴파일·시험 전, 미게시
+상태: 0.7.0-beta.68에 들어감. 시험 결과는 [candidate-after-beta.67.md](candidate-after-beta.67.md)
 # 저장을 마친 뒤 끝나지 않는 서버에 정상 종료 신호 먼저 보내기
 
 - 동작·조건·한계: [docs/STOP_AFTER_SAVE.md](../STOP_AFTER_SAVE.md)
