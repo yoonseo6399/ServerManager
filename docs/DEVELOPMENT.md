@@ -1,5 +1,9 @@
 # Development continuation
 
+## 2027-01-02 — 0.7.0-beta.71 활성 자격 증명 40개와 발급 거부 이유
+
+beta.70 위에 `feat/credential-limit-40` 하나만 합쳤다. 활성 에이전트 자격 증명 한도(`AgentCredentialStore.MAX_ACTIVE`)를 20에서 40으로 올리고, 로컬 발급 명령이 거부 이유를 `data.reason`으로, `status`가 한도를 `credentialLimit`으로 알려 준다. 예전 버전은 저장된 자격의 개수를 세지 않으므로 20개를 넘긴 채 되돌려도 모두 그대로 쓰인다. 실행기, 화면, 설치판에만 들어가는 코드는 바뀌지 않았다. 내용과 시험 결과는 [feat-credential-limit-40.md](dev-notes/feat-credential-limit-40.md)에 있다.
+
 ## 2027-01-02 — 0.7.0-beta.70 갑자기 꺼져도 상태가 깨지지 않게 하기
 
 시작 준비, 실행, 정지, 파일 인계의 어느 순간에 꺼져도 다음에 켰을 때 스스로 이어 가게 했다. 기록 파일은 `replaceDurably()` 하나로 디스크에 내린 뒤 바꾼다. 게임을 띄우기 전에 `dirty`에 `starting`을 적고, 관리웹은 답이 없는 시작을 실행기에 물어 실패로 끝낸다(`run-check`). 깨진 기록마다 막을 것과 저절로 풀 것을 정했다. 설치판에만 들어가는 코드는 바뀌지 않았다. 순간별 표와 시험 결과는 [candidate-after-beta.68-files.md](dev-notes/candidate-after-beta.68-files.md)에 있다.
