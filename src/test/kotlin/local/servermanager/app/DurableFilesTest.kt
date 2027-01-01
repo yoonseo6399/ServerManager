@@ -29,6 +29,15 @@ class DurableFilesTest {
         // Saving a server file that may only be read works as before.
         replaceFile(files[3]) {it.write("new".toByteArray())};assertEquals("new",files[3].readText());assertFalse(Files.getPosixFilePermissions(files[3]).any {it.name.endsWith("WRITE")})
     }
+    @Test fun `a thread that was told to stop still writes its records whole`() {
+        // Closing the program interrupts its workers. What they note about the work that was cut off must not get lost.
+        val file=temp.resolve("job.json").also {it.writeText("old")};val copies=(1..40).map {temp.resolve("c$it").also {c->c.writeText("$it")}}
+        try {
+            Thread.currentThread().interrupt();atomicText(file,"interrupted");assertTrue(Thread.currentThread().isInterrupted)
+            flushFiles(copies);assertTrue(Thread.currentThread().isInterrupted)
+        } finally {Thread.interrupted()}
+        assertEquals("interrupted",file.readText())
+    }
     @Test fun `a damaged record of a registered folder never leads to another folder`() {
         val id=UUID.randomUUID().toString();val folders=RunnerFolders(temp);val own=temp.resolve("instances/$id").createDirectories()
         assertEquals(own.resolve("server"),folders.directory(id));assertTrue(folders.worldFree(id))

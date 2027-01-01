@@ -302,6 +302,9 @@ class LocalAdminCreateTest {
     @Test fun `a restarted manager keeps job records and never repeats the work`() {
         manager.gate=CountDownLatch(1)
         val id=owned(0,"create",*vanilla("l","--install","--accept-eula"))["data"]["job"]["id"].asText()
+        // Cut it off during the installation, not before the job has got that far.
+        val started=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)
+        while(manager.runtime(servers().single().id).state!="INSTALLING") {assertTrue(System.nanoTime()<started,"the installation did not start");Thread.sleep(5)}
         socket.close();jobs.close()
         // The work that was cut off must have ended, or this only tests which of the two is faster.
         val workers=LocalAdminJobs::class.java.getDeclaredField("workers").also {it.isAccessible=true}.get(jobs) as java.util.concurrent.ExecutorService
