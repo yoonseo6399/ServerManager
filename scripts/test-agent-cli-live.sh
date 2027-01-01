@@ -4,7 +4,18 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-if lsof -nP -iTCP:8797 -sTCP:LISTEN >/dev/null 2>&1; then echo 'Test port 8797 is busy.' >&2; exit 1; fi
+# --together a.spec.ts b.spec.ts …: one complete fixture per spec at the same time, each with its own port. Two specs wait five minutes of
+# real time (a token's shortest life, the passkey window), and waiting needs no computer of its own. Every spec still runs to its end.
+if [ "${1:-}" = --together ]; then
+ shift; [ $# -gt 1 ] || { echo 'Name at least two specs.' >&2; exit 2; }
+ logs="$(mktemp -d /tmp/servermanager-agent-cli-logs.XXXXXX)"; pids=(); failed=0; port="${SM_AGENT_E2E_PORT:-8797}"
+ trap 'kill -TERM "${pids[@]}" 2>/dev/null || true; wait' INT TERM
+ for spec in "$@"; do SM_AGENT_E2E_PORT=$port "$0" "$spec" >"$logs/$port.log" 2>&1 & pids+=($!); port=$((port+1)); done
+ for pid in "${pids[@]}"; do code=0; wait "$pid" || code=$?; echo "== $1: exit $code"; cat "$logs/$((port-$#)).log"; [ "$code" = 0 ] || failed=1; shift; done
+ rm -r "$logs"; exit "$failed"
+fi
+export SM_AGENT_E2E_PORT="${SM_AGENT_E2E_PORT:-8797}"
+if lsof -nP -iTCP:"$SM_AGENT_E2E_PORT" -sTCP:LISTEN >/dev/null 2>&1; then echo "Test port $SM_AGENT_E2E_PORT is busy." >&2; exit 1; fi
 export SM_AGENT_E2E_HOME="$(mktemp -d /tmp/servermanager-agent-cli.XXXXXX)"
 export SM_AGENT_E2E_JAVA="$(/usr/libexec/java_home -v 21)/bin/java"
 export SM_AGENT_E2E_JAR="$SM_AGENT_E2E_HOME/candidate.jar"
@@ -17,8 +28,8 @@ keytool="${SM_AGENT_E2E_JAVA%/java}/keytool"
 cat >"$SM_AGENT_E2E_HOME/test.properties" <<EOF
 spring.config.import=
 server.address=127.0.0.1
-server.port=8797
-server-manager.public-origin=https://localhost:8797
+server.port=$SM_AGENT_E2E_PORT
+server-manager.public-origin=https://localhost:$SM_AGENT_E2E_PORT
 server-manager.agent-api.enabled=true
 server.ssl.enabled=true
 server.ssl.key-store=file:$SM_AGENT_E2E_HOME/tls.p12
@@ -40,7 +51,7 @@ cleanup(){
 trap cleanup EXIT
 ready=false
 for attempt in $(seq 1 60); do
- if curl -kfsS https://localhost:8797/api/auth/session >/dev/null 2>&1; then ready=true; break; fi
+ if curl -kfsS "https://localhost:$SM_AGENT_E2E_PORT/api/auth/session" >/dev/null 2>&1; then ready=true; break; fi
  if ! kill -0 "$manager_pid" 2>/dev/null; then tail -50 "$SM_AGENT_E2E_HOME/manager.log"; exit 1; fi
  sleep 1
 done

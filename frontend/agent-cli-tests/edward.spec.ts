@@ -5,13 +5,14 @@ import {open} from 'node:fs/promises';
 
 const home=process.env.SM_AGENT_E2E_HOME||'';
 const java=process.env.SM_AGENT_E2E_JAVA||'',jar=process.env.SM_AGENT_E2E_JAR||'';
+const origin='https://localhost:'+(process.env.SM_AGENT_E2E_PORT||'8797');
 const repo=new URL('../..',import.meta.url).pathname;
 const trust=['-Djavax.net.ssl.trustStore='+home+'/tls.p12','-Djavax.net.ssl.trustStorePassword=fixture-only-password'];
 
 /** Runs the user-facing wrapper exactly as an agent would: token only via file/stdin, JSON on stdout. */
 function smAgent(args:string[],tokenFile?:string,stdin?:string):Promise<{exit:number;json:any;raw:string}>{
  return new Promise((resolve,reject)=>{
-  const env:Record<string,string>={...process.env as Record<string,string>,SM_AGENT_URL:'https://localhost:8797',SM_AGENT_JAR:jar,JAVA:java,JAVA_TOOL_OPTIONS:trust.join(' ')};
+  const env:Record<string,string>={...process.env as Record<string,string>,SM_AGENT_URL:origin,SM_AGENT_JAR:jar,JAVA:java,JAVA_TOOL_OPTIONS:trust.join(' ')};
   if(tokenFile)env.SM_AGENT_TOKEN_FILE=tokenFile;else delete env.SM_AGENT_TOKEN_FILE;
   const p=spawn(repo+'scripts/sm-agent',args,{env,stdio:['pipe','pipe','pipe']});let out='';
   p.stdout!.on('data',d=>out+=d);p.stderr!.on('data',()=>{});p.stdin!.end(stdin??'');
@@ -35,7 +36,7 @@ test('owner issues an Edward-scoped token in the UI, sm-agent reads only that ru
   const otherServer=(await api('/instances','POST',{name:'Other server',loader:'Vanilla',minecraft:'1.21.1',loaderVersion:'1.21.1',port:25802,memoryMb:1024,javaPath:java})).config.id;
   async function pair(name:string,dir:string){
    const code=(await api('/runners/enroll','POST',{name})).code;
-   const p=spawn(java,[...trust,'-jar',jar,'--runner-pair','--manager-url=https://localhost:8797'],{env:{...process.env,SERVER_MANAGER_RUNNER_HOME:dir},stdio:['pipe','ignore','pipe']});p.stdin!.end(code+'\n');
+   const p=spawn(java,[...trust,'-jar',jar,'--runner-pair','--manager-url='+origin],{env:{...process.env,SERVER_MANAGER_RUNNER_HOME:dir},stdio:['pipe','ignore','pipe']});p.stdin!.end(code+'\n');
    await new Promise<void>((res,rej)=>{let e='';p.stderr!.on('data',d=>e+=d);p.once('exit',n=>n===0?res():rej(Error('pair failed: '+e)));});
    return JSON.parse(await readFile(dir+'/identity.json','utf8')).id as string;
   }
@@ -92,7 +93,7 @@ test('owner issues an Edward-scoped token in the UI, sm-agent reads only that ru
   const argv=await smAgent(['--token',token,'whoami']);expect(argv.exit).toBe(2);expect(argv.raw).not.toContain(token.split('.')[2]);
   // Session cookie on the agent API, agent token on human APIs: both refused.
   expect((await page.request.get('/api/agent/v1/whoami')).status()).toBe(401);
-  const bareContext=await httpRequest.newContext({baseURL:'https://localhost:8797',ignoreHTTPSErrors:true});
+  const bareContext=await httpRequest.newContext({baseURL:origin,ignoreHTTPSErrors:true});
   for(const path of ['/api/runners','/api/instances','/api/admin/agent-credentials'])expect((await bareContext.get(path,{headers:{Authorization:'Bearer '+token}})).status(),path).toBe(401);
   await bareContext.dispose();
 
