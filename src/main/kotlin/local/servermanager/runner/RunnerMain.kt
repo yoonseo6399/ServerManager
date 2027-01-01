@@ -652,7 +652,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 updatePauseRequested -> "BUSY"
                 updater?.pending()==true || updater?.busy()==true -> "UPDATE_PENDING"
                 hostReplacing -> "HOST_REPLACING"
-                tcpRelay?.busy()==true || directRelay.busy() -> "RELAY_STREAMS_ACTIVE"
+                playerStreams()>0 -> "RELAY_STREAMS_ACTIVE"
                 processes.values.any {it.isAlive && it !is HostedProcess} || dirs.any {orphanAlive(it.name)} -> "LEGACY_GAME_RUNNING"
                 processes.values.any {it is HostedProcess && it.isAlive} && hosted?.hostProtocol()==null -> "HOST_UNREACHABLE"
                 preparing.isNotEmpty() || installationProcesses.values.any {it.isAlive} -> "SERVER_PREPARING"
@@ -671,13 +671,15 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         step("업데이트 적용") {try {ready=prepareUpdateRestart()} catch(e:Exception) {updatePauseRequested=paused;throw e}}
         return ready
     }
+    /** Players whose connection ends with this process: over its own relays and through the manager. Those of the resident host stay. */
+    private fun playerStreams()=(tcpRelay?.streamCount() ?: 0)+directRelay.streamTotal()+gameStreams.size
     private fun prepareUpdateRestart():Boolean=synchronized(lifecycle) {
         val service=updater ?: return false
         if(service.busy() || !service.pending())return false
         val target=pendingProps()?.getProperty("version") ?: service.status().latest
         if(!supervisorAlive())return waitingFor(service,"SUPERVISOR_MISSING","실행기 감독 프로세스가 없어 연결을 유지합니다 · 실행기를 다시 시작하면 적용됩니다").let {false}
-        if(tcpRelay?.busy()==true || directRelay.busy()) {
-            val streams=(tcpRelay?.streamCount() ?: 0)+directRelay.streamTotal()
+        val streams=playerStreams()
+        if(streams>0) {
             return waitingFor(service,"RELAY_STREAMS_ACTIVE","플레이어 연결 ${streams}개가 끝나면 자동으로 적용됩니다").let {false}
         }
         val root=home.resolve("instances")

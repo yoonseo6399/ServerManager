@@ -121,6 +121,38 @@ class RunnerUpdateTest {
             assertEquals("APPLY_WHEN_SAFE",UpdateCoordinator(temp).current(UpdateComponents.RUNNER_CONTROL)!!.waitReason)
         }finally{agent.shutdownGracefully()}
     }
+    @Test @org.junit.jupiter.api.Timeout(30) fun `a player who came through the manager holds back an update and a restart until the player leaves`() {
+        val service=mock(RunnerUpdater::class.java);`when`(service.pending()).thenReturn(true);`when`(service.status()).thenReturn(RunnerUpdateStatus("READY","0.7.0-beta.70"))
+        temp.resolve("updates/0.7.0-beta.70").createDirectories().resolve("update.properties").writeText("version=0.7.0-beta.70\n")
+        temp.resolve("updates/pending.txt").writeText("0.7.0-beta.70")
+        val agent=RunnerAgent(temp,RunnerIdentity("https://localhost:1","fixture","fixture","unused","MAC"),service,supervisedRestart=true);agent.supervisorAlive={true}
+        fun <T> read(name:String):T {@Suppress("UNCHECKED_CAST") return RunnerAgent::class.java.getDeclaredField(name).also {it.isAccessible=true}.get(agent) as T}
+        val mapper=com.fasterxml.jackson.module.kotlin.jacksonObjectMapper();val sent=java.util.concurrent.CopyOnWriteArrayList<RunnerMessage>()
+        val socket=mock(java.net.http.WebSocket::class.java)
+        doAnswer {sent.add(mapper.readValue(it.arguments[0].toString(),RunnerMessage::class.java));java.util.concurrent.CompletableFuture.completedFuture(socket)}.`when`(socket).sendText(any(CharSequence::class.java),anyBoolean())
+        read<java.util.concurrent.atomic.AtomicReference<java.net.http.WebSocket?>>("connection").set(socket)
+        fun await(message:String,condition:()->Boolean){val end=System.nanoTime()+8_000_000_000L;while(!condition()){assertTrue(System.nanoTime()<end,message);Thread.sleep(10)}}
+        val game=mock(HostedProcess::class.java);`when`(game.isAlive).thenReturn(true)
+        java.net.ServerSocket(0,5,java.net.InetAddress.getLoopbackAddress()).use {listener->
+            try {
+                read<MutableMap<String,Process>>("processes")["game"]=game
+                read<MutableMap<String,Instance>>("configs")["game"]=Instance("game","game",loaderVersion="21.1.249",port=listener.localPort,memoryMb=512,javaPath="java",runnerId="fixture")
+                read<MutableSet<String>>("ready").add("game")
+                agent.onText(socket,mapper.writeValueAsString(RunnerMessage("open",instanceId="game",streamId=1)),true)
+                listener.accept().use {await("the player is connected"){sent.any {it.type=="opened"}}
+                    // There is no resident host here to answer for the game, so only the player may be the reason to wait.
+                    read<MutableMap<String,Process>>("processes").clear()
+                    assertFalse(agent.restartForUpdate(),"the update must wait for the player");verify(service,never()).phase("RESTARTING")
+                    val row=UpdateCoordinator(temp).current(UpdateComponents.RUNNER_CONTROL)!!
+                    assertEquals("WAITING" to "RELAY_STREAMS_ACTIVE",row.stage to row.waitReason);assertContains(row.waitDetail.orEmpty(),"플레이어 연결 1개")
+                    `when`(service.pending()).thenReturn(false);assertEquals("RELAY_STREAMS_ACTIVE",agent.restartRequested("by-manager"));`when`(service.pending()).thenReturn(true)
+                    agent.onText(socket,mapper.writeValueAsString(RunnerMessage("close",instanceId="game",streamId=1)),true)
+                }
+                await("the connection has ended"){read<Map<Int,Any>>("gameStreams").isEmpty()}
+                assertTrue(agent.restartForUpdate(),"nobody is left to wait for")
+            } finally {read<MutableMap<String,Process>>("processes").clear();agent.shutdownGracefully()}
+        }
+    }
     @Test fun `activation uses staged manifest version rather than failed concurrent selection telemetry`() {
         val service=mock(RunnerUpdater::class.java);`when`(service.pending()).thenReturn(true)
         `when`(service.status()).thenReturn(RunnerUpdateStatus("FAILED","0.7.0-beta.3"))
