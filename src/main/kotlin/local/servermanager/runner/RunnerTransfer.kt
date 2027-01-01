@@ -427,6 +427,10 @@ class RunnerTransferApi(private val transfer:RunnerTransfer,private val gateway:
         if(tasks.busy(instanceId))return pending(protocol)
         return mapOf("state" to transfer.transferState(runnerId,instanceId,transferId))
     }
+    @GetMapping("/{instanceId}/snapshot-state") fun snapshotState(@PathVariable instanceId:String,@RequestParam generation:String,
+        @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,Boolean> {
+        check(runnerId,token,instanceId);return mapOf("received" to manager.snapshotReceived(instanceId,runnerId,generation))
+    }
     @GetMapping("/{instanceId}/import-state") fun importState(@PathVariable instanceId:String,@RequestParam request:String,
         @RequestHeader("X-SM-Runner-Id") runnerId:String,@RequestHeader("X-SM-Session",required=false) token:String?):Map<String,String> {
         check(runnerId,token,instanceId);return mapOf("state" to manager.folderImportState(instanceId,runnerId,request))

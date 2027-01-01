@@ -8,6 +8,7 @@ import org.mockito.Mockito.*
 import java.nio.file.*
 import java.util.UUID
 import java.util.concurrent.*
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.*
 import kotlin.test.*
 
@@ -370,6 +371,75 @@ class LiveRunnerOperationsTest {
             assertEquals("stopped original",manager.serverDir(cfg.id).resolve("world.txt").readText());assertEquals("new live original",base.resolve("world.txt").readText())
             assertEquals("RUNNING",manager.runtime(cfg.id).state);assertEquals(4567,manager.runtime(cfg.id).remotePid)
         }finally{field<MutableMap<String,Process>>(agent,"processes").clear();agent.shutdownGracefully();server.stop(0);transfer.close()}
+    }
+
+    /** The manager answers from its real records; [oldManager] does not know the question about a copy yet. */
+    private fun halfDeletedCopies(manager:ServerManager,cfg:Instance,oldManager:Boolean=false,action:(Path,(String)->StoppedSnapshot,()->List<RunnerMessage>,AtomicInteger)->Unit) {
+        val begun=AtomicInteger();val token=manager.root.resolve(cfg.id).resolve("remote-run").readText()
+        val server=com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1",0),0)
+        server.createContext("/") {exchange->
+            val op=exchange.requestURI.path.substringAfterLast('/');var status=200
+            val result:Any=try {when(op) {
+                "capabilities" -> mapOf("stoppedSnapshotProtocol" to 1)
+                "snapshot-ready" -> {manager.snapshotReady(cfg.id,"runner",mapper.readValue(exchange.requestBody,SnapshotReady::class.java));mapOf("ok" to true)}
+                "snapshot-state" -> if(oldManager){status=404;emptyMap<String,String>()} else mapOf("received" to manager.snapshotReceived(cfg.id,"runner",exchange.requestURI.rawQuery.substringAfter("generation=")))
+                "begin" -> {begun.incrementAndGet();error("no files may be sent here")}
+                else -> {status=404;mapOf("error" to op)}
+            }}catch(e:Throwable){status=409;mapOf("error" to (e.message ?: e.javaClass.simpleName))}
+            val bytes=mapper.writeValueAsBytes(result);exchange.sendResponseHeaders(status,bytes.size.toLong());exchange.responseBody.use {it.write(bytes)}
+        }
+        server.start();val home=temp.resolve("half-${UUID.randomUUID()}");val root=home.resolve("instances/${cfg.id}").createDirectories();val base=root.resolve("server").createDirectory()
+        base.resolve("world.txt").writeText("original")
+        val agent=RunnerAgent(home,RunnerIdentity("http://127.0.0.1:${server.address.port}","runner","fixture","unused","MAC"))
+        val socket=mock(java.net.http.WebSocket::class.java);val sent=java.util.concurrent.CopyOnWriteArrayList<RunnerMessage>()
+        doAnswer {sent.add(mapper.readValue(it.arguments[0].toString()));CompletableFuture.completedFuture(socket)}.`when`(socket).sendText(any(CharSequence::class.java),anyBoolean())
+        field<java.util.concurrent.atomic.AtomicReference<java.net.http.WebSocket?>>(agent,"connection").set(socket)
+        field<MutableMap<String,Instance>>(agent,"configs")[cfg.id]=cfg.copy(runToken=token)
+        RunnerAgent::class.java.getDeclaredField("sessionToken").also {it.isAccessible=true}.set(agent,"session")
+        val upload=RunnerAgent::class.java.getDeclaredMethod("uploadStopped",String::class.java).also {it.isAccessible=true}
+        val copies=root.resolve("stopped-snapshots")
+        try {action(copies,{run->StoppedSnapshots(copies).capture(base,run,RunnerExitReport(0),null)},{upload.invoke(agent,cfg.id);sent.toList()},begun)
+            assertEquals("original",base.resolve("world.txt").readText())
+        }finally{agent.shutdownGracefully();server.stop(0)}
+    }
+    @Test fun `a half deleted copy is released only by the record of the manager`()=managerFixture {manager,cfg->
+        manager.start(cfg.id);val token=manager.root.resolve(cfg.id).resolve("remote-run").readText()
+        halfDeletedCopies(manager,cfg) {copies,capture,upload,begun->
+            val copy=capture(token);manager.snapshotReady(cfg.id,"runner",copy.ready);copy.path.resolve("ready.json").deleteExisting()
+            val said=upload();assertTrue(copy.path.resolve("server/world.txt").exists(),"the manager still waits for this copy")
+            assertTrue(said.any {it.type=="log" && it.state=="warn" && it.detail.orEmpty().contains(copy.path.name)})
+            manager.snapshotCommitted(cfg.id,"runner",copy.ready.generation)
+            val after=upload();assertTrue(copies.listDirectoryEntries().isEmpty(),"everything arrived");assertEquals(0,begun.get())
+            assertEquals(1,after.count {it.type=="log" && it.state=="system" && it.detail.orEmpty().contains(copy.path.name)})
+            assertEquals(1,upload().count {it.type=="log" && it.state=="system"},"said once")
+        }
+    }
+    @Test fun `a half deleted copy without a record or an answer stays`()=managerFixture {manager,cfg->
+        manager.start(cfg.id);val token=manager.root.resolve(cfg.id).resolve("remote-run").readText()
+        halfDeletedCopies(manager,cfg) {_,capture,upload,_->
+            val unknown=capture(token);unknown.path.resolve("ready.json").deleteExisting();upload()
+            assertEquals("original",unknown.path.resolve("server/world.txt").readText())
+        }
+        halfDeletedCopies(manager,cfg,oldManager=true) {_,capture,upload,_->
+            val copy=capture(token);manager.snapshotReady(cfg.id,"runner",copy.ready);manager.snapshotCommitted(cfg.id,"runner",copy.ready.generation)
+            copy.path.resolve("ready.json").deleteExisting();upload()
+            assertEquals("original",copy.path.resolve("server/world.txt").readText())
+        }
+    }
+    @Test fun `a received copy whose deletion began is not sent a second time`()=managerFixture {manager,cfg->
+        manager.start(cfg.id);val token=manager.root.resolve(cfg.id).resolve("remote-run").readText()
+        halfDeletedCopies(manager,cfg) {copies,capture,upload,begun->
+            val copy=capture(token);manager.snapshotReady(cfg.id,"runner",copy.ready);manager.snapshotCommitted(cfg.id,"runner",copy.ready.generation)
+            copy.path.resolve("server/world.txt").deleteExisting();upload()
+            assertEquals(0,begun.get());assertTrue(copies.listDirectoryEntries().isEmpty())
+        }
+    }
+    @Test fun `only a committed copy of this runner counts as received`()=managerFixture {manager,cfg->
+        manager.start(cfg.id);val ready=SnapshotReady(generation(1),manager.root.resolve(cfg.id).resolve("remote-run").readText(),RunnerExitReport(0),null)
+        fun received(runner:String="runner",generation:String=ready.generation)=manager.snapshotReceived(cfg.id,runner,generation)
+        assertFalse(received());manager.snapshotReady(cfg.id,"runner",ready);assertFalse(received(),"announced is not received")
+        manager.snapshotCommitted(cfg.id,"runner",ready.generation);assertTrue(received())
+        assertFalse(received(runner="another"));assertFalse(received(generation=generation(2)));assertFails {received(generation="../x")}
     }
 
     private fun offStop(manager:ServerManager,cfg:Instance):RunnerExitReport {

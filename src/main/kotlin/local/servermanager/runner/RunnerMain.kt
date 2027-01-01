@@ -328,8 +328,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     private fun initHost() {
         if(!hostInit.compareAndSet(false,true))return
         // Listed before a game can be attached or stopped, so this process is not writing any of them.
-        val unfinished=runCatching {home.resolve("instances").listDirectoryEntries().flatMap {snapshots(it.name).unfinished()}}.getOrDefault(emptyList())
-        if(unfinished.isNotEmpty())workers.submit {unfinished.forEach {it.deleteTree()};System.err.println("${Instant.now()} 중단된 종료 복사본 ${unfinished.size}개를 정리했습니다")}
+        val unfinished=runCatching {home.resolve("instances").listDirectoryEntries().flatMap {val copies=snapshots(it.name);copies.unfinished().map {folder->copies to folder}}}.getOrDefault(emptyList())
+        if(unfinished.isNotEmpty())workers.submit {val cleared=unfinished.count {(copies,folder)->copies.discard(folder)};System.err.println("${Instant.now()} 중단된 종료 복사본 ${unfinished.size}개 중 ${cleared}개를 정리했습니다")}
         val jar=currentJarPath()
         if(jar==null){hostModeState=HostModeState("LEGACY","설치된 JAR가 아닌 개발·테스트 실행");return}
         val windows=identity.platform=="WINDOWS"
@@ -1266,6 +1266,21 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
         return http("POST","/api/runners/transfer/$id/snapshot-ready",HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(compatible)),"application/json")
     }
     private fun snapshots(id:String)=StoppedSnapshots(instanceRoot(id).resolve("stopped-snapshots"))
+    /** False as well for managers that do not know the question, up to 0.7.0-beta.68. */
+    private fun copyReceived(id:String,generation:String):Boolean {
+        val response=http("GET","/api/runners/transfer/$id/snapshot-state?generation=$generation")
+        return response.statusCode()==200 && mapper.readTree(response.body()).path("received").asBoolean(false)
+    }
+    /** A half deleted copy blocks its server. Only the manager's record that it has this very copy releases it; without one everything stays. */
+    private fun releaseIncomplete(id:String) {
+        val copies=snapshots(id);if(copies.incomplete().isEmpty())return
+        synchronized(operationLocks.computeIfAbsent(id){Any()}) {
+            copies.incomplete().filter {copyReceived(id,it.name)}.forEach {
+                copies.removeReceived(it)
+                send(RunnerMessage("log",id,"system",version(),"관리 서버가 이미 모두 받은 종료 복사본의 남은 파일을 정리했습니다 (${it.name})"))
+            }
+        }
+    }
     private fun backgroundEnabled(id:String):Boolean {
         if(configs[id]?.runToken==null || configs[id]?.syncEnabled()!=true || diagnosticRoot(id)!=null)return false
         val response=http("GET","/api/runners/transfer/$id/capabilities")
@@ -1279,6 +1294,8 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
     private fun uploadSnapshots(id:String) {
         // Direct reconnect/edit-triggered uploads must respect the same explicit OFF policy.
         val config=storedConfig(id) ?: return
+        // Without an answer the copies stay as they are, and reading them below says so.
+        if(sessionToken!=null)runCatching {releaseIncomplete(id)}
         if(config.fileSyncEnabled==false){finishLocalStop(id);return}
         if(sessionToken==null)return
         var reserved=false
@@ -1315,7 +1332,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                     if(mapper.readTree(response.body()).path("state").asText()=="COMPLETE") {
                         awaitTransfer(id,"복사본 완료 확인 대기") {http("POST",protocolPath("/api/runners/transfer/$id/commit?transferId=$transfer"))};true
                     } else false
-                } else false
+                } else copyReceived(id,snapshot.ready.generation) // Its deletion was cut off after the receipt was gone.
                 if(!completed)uploadFiles(id,null,snapshot.path.resolve("server"),snapshot.path,snapshot.ready.generation)
                 synchronized(operationLocks.computeIfAbsent(id){Any()}) {
                     val last=snapshots(id).list().size==1
@@ -1364,7 +1381,7 @@ class RunnerAgent(private val home:Path,private val identity:RunnerIdentity,upda
                 !root.resolve("folder-import.pending").exists(LinkOption.NOFOLLOW_LINKS)) {"이전 인계를 먼저 완료하세요"}
             val hasCopies=if(queue.exists(LinkOption.NOFOLLOW_LINKS)) {
                 require(queue.isDirectory(LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(queue))
-                queue.listDirectoryEntries().isNotEmpty()
+                queue.listDirectoryEntries().any {!StoppedSnapshots.removing(it)}
             } else false
             val archived=root.listDirectoryEntries("stopped-snapshots-preserved-*").isNotEmpty()
             // Like before a copy: an exit that happened while this runner was away has no report yet.

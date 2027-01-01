@@ -570,6 +570,11 @@ class ServerManager {
         require(StoppedSnapshots.valid(generation));val state=snapshotSync(id)
         check(state?.runner==runner && state.pending.firstOrNull()==generation) {"종료 복사본의 전송 순서가 다릅니다"}
     }
+    /** Whether all files of this stopped copy arrived here. Anything that is not on record counts as missing. */
+    fun snapshotReceived(id:String,runner:String,generation:String):Boolean {
+        require(StoppedSnapshots.valid(generation))
+        synchronized(runtime(id)) {val state=snapshotSync(id)?.takeIf {it.runner==runner} ?: return false;return generation in state.seen && generation !in state.pending}
+    }
     /** Adopt an already-running hosted game after a controller upgrade without touching its process. */
     fun remoteRunToken(id:String,runner:String,pid:Long):String? {
         val r=runtime(id);synchronized(r) {
