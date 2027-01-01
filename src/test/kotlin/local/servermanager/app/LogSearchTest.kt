@@ -77,12 +77,22 @@ class LogSearchTest {
         assertEquals("",LiveConsole.open(directory,"101:two",true).readText());assertEquals("old history\n",directory.resolve("console.log").readText())
     }
     @Test fun `a start replaces the live log while somebody reads the old one`() {
-        val live=LiveConsole.open(directory,"100:one",true);live.writeText("first run\n")
+        val live=LiveConsole.open(directory,"100:one",true);live.writeText("first run\n".repeat(20))
+        val search=LogSearch(directory);val found=search.start(LogSearch.Request("live.log","first"));assertEquals(20,completed(search,found.id).rows.size)
+        assertEquals(20L,LogFiles(directory).window("live.log",1,5).total)
         java.nio.file.Files.newInputStream(live,java.nio.file.LinkOption.NOFOLLOW_LINKS).use {reader->
             assertEquals('f'.code,reader.read())
             assertEquals("",LiveConsole.open(directory,"101:two",true).readText())
-            assertEquals("irst run\n",reader.readBytes().decodeToString())
+            live.appendText("the second run\n".repeat(30))
+            val window=LogFiles(directory).window("live.log",1,2);assertEquals(30L,window.total);assertEquals(listOf("the second run","the second run"),window.lines.map {it.text})
+            assertFailsWith<IllegalStateException>{search.view(found.id)}
         }
+    }
+    @Test fun `a live log that may not be replaced is emptied in place and one that may not be written is reported`() {
+        val live=directory.resolve("live.log").also {it.writeText("first run\n")};val next=directory.resolve("next").also {it.writeText("second\n")}
+        val refuse={_:java.nio.file.Path,to:java.nio.file.Path->throw java.nio.file.AccessDeniedException(to.toString())}
+        LiveConsole.replace(next,live,refuse);assertEquals("second\n",live.readText())
+        live.deleteExisting();assertFailsWith<java.nio.file.AccessDeniedException>{LiveConsole.replace(next,live,refuse)};assertFalse(live.exists())
     }
     @Test fun `fast-exiting process keeps one session identity even when process info is unavailable`() {
         val process=org.mockito.Mockito.mock(Process::class.java);org.mockito.Mockito.`when`(process.pid()).thenReturn(321L);org.mockito.Mockito.`when`(process.info()).thenThrow(IllegalStateException("already exited"))

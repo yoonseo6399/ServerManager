@@ -12,6 +12,14 @@ object LiveConsole {
     @Synchronized fun identity(process:Process):String=identities.getOrPut(process){
         "${process.pid()}:${runCatching {process.info().startInstant().orElse(null)?.toString()}.getOrNull() ?: java.util.UUID.randomUUID().toString()}"
     }
+    /** Windows refuses to replace a file while somebody reads it, but lets it be written. Readers then see it end and start again. */
+    internal fun replace(temporary:java.nio.file.Path,live:java.nio.file.Path,move:(java.nio.file.Path,java.nio.file.Path)->Unit={from,to->Files.move(from,to,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)}) {
+        try {move(temporary,live)}
+        catch(e:java.nio.file.AccessDeniedException) {
+            if(!live.isRegularFile(LinkOption.NOFOLLOW_LINKS))throw e
+            Files.newOutputStream(live,java.nio.file.StandardOpenOption.WRITE,java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,LinkOption.NOFOLLOW_LINKS).use {out->Files.copy(temporary,out)}
+        }
+    }
     @Synchronized fun open(directory:java.nio.file.Path,identity:String,fresh:Boolean=false):java.nio.file.Path {
         directory.createDirectories()
         val live=directory.resolve("live.log");val marker=directory.resolve(".live-console-session")
@@ -37,7 +45,7 @@ object LiveConsole {
                     if(start>0)Files.newInputStream(history,LinkOption.NOFOLLOW_LINKS).buffered(65536).use {input->input.skipNBytes(start);Files.newOutputStream(temporary).use {out->input.copyTo(out,65536)}}
                 }
             }
-            Files.move(temporary,live,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+            replace(temporary,live)
             val stamp=Files.createTempFile(directory,".live-session-",".tmp")
             try {stamp.writeText(identity);Files.move(stamp,marker,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)}finally{stamp.deleteIfExists()}
         } finally {temporary.deleteIfExists()}
