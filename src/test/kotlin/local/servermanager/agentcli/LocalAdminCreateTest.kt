@@ -302,7 +302,11 @@ class LocalAdminCreateTest {
     @Test fun `a restarted manager keeps job records and never repeats the work`() {
         manager.gate=CountDownLatch(1)
         val id=owned(0,"create",*vanilla("l","--install","--accept-eula"))["data"]["job"]["id"].asText()
-        socket.close();jobs.close();jobs=jobs();serve()
+        socket.close();jobs.close()
+        // The work that was cut off must have ended, or this only tests which of the two is faster.
+        val workers=LocalAdminJobs::class.java.getDeclaredField("workers").also {it.isAccessible=true}.get(jobs) as java.util.concurrent.ExecutorService
+        assertTrue(workers.awaitTermination(10,TimeUnit.SECONDS))
+        jobs=jobs();serve()
         val cut=owned(0,"job","--id",id)["data"]["job"]
         assertEquals("INTERRUPTED",cut["state"].asText());assertEquals("INSTALLING",cut["instanceState"].asText());assertEquals(1,servers().size)
         manager.gate.countDown();val server=servers().single().id

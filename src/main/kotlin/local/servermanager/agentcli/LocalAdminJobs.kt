@@ -41,6 +41,7 @@ class LocalAdminJobs(private val manager:ServerManager,private val archives:Serv
     private val cancelled=ConcurrentHashMap.newKeySet<String>()
     private val workers=Executors.newCachedThreadPool {Thread(it,"local-admin-job").apply {isDaemon=true}}
     internal var pollMillis=500L
+    @Volatile private var closing=false
     init {
         if(directory.isDirectory(NOFOLLOW_LINKS))directory.listDirectoryEntries("*.json").filter {it.isRegularFile(NOFOLLOW_LINKS) && it.fileSize()<=65536}.forEach {file->
             runCatching {mapper.readValue<LocalJob>(file.readText())}.getOrNull()?.takeIf {"${it.id}.json"==file.name}?.let {jobs[it.id]=it}
@@ -132,6 +133,8 @@ class LocalAdminJobs(private val manager:ServerManager,private val archives:Serv
             val message=block()
             change(id) {it.copy(state="SUCCEEDED",phase="DONE",message=message)}
         } catch(e:Exception) {
+            // Cut off by the shutdown of this app, not by a problem of the work. The record stays RUNNING and the next start explains it.
+            if(closing)return
             val stopped=id in cancelled && (e is Cancelled || e is Failed)
             var message=if(stopped)Cancelled().message!! else AgentLogRedactor.line(e.message ?: "작업에 실패했습니다").take(500)
             // A cancelled creation leaves no half-made server behind. A failed one stays, so its log can be read.
@@ -303,7 +306,7 @@ class LocalAdminJobs(private val manager:ServerManager,private val archives:Serv
         check(manager.instance(id).runnerId==null && !installed(id) && r.state in setOf("NEW","FAILED","IMPORT_FAILED")) {"이미 설치했거나 실행기에 배정한 서버는 웹에서 삭제하세요"}
         manager.deleteInstance(id);accounts.removeInstancePermissions(id);runners.removeInstance(id);network.removeInstance(id)
     }
-    @PreDestroy override fun close() {workers.shutdownNow()}
+    @PreDestroy override fun close() {closing=true;workers.shutdownNow()}
     internal companion object {
         const val MAX_RUNNING=3;const val MAX_DAILY=20;private const val KEEP=100
         private val cancellable=setOf("QUEUED","STAGING","IMPORTING")
