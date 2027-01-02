@@ -1,4 +1,4 @@
-상태: 끝남. Mac 전체와 Windows PC 전체로 확인함 (beta.72용. main과 릴리스에 합치지 않음, 푸시하지 않음)
+상태: 0.7.0-beta.72에 합침, 미게시
 
 # Windows 실행기의 결함과 Windows에서 도는 시험
 

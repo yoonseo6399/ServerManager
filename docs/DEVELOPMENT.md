@@ -1,5 +1,11 @@
 # Development continuation
 
+## 2027-01-02 — 0.7.0-beta.72 Windows 실행기의 로그와 막힌 쓰기의 안내
+
+beta.71 위에 `fix/windows-log-and-tests`와 `test/agent-cli-together`를 합쳤다. Windows PC에서 Kotlin 전체 시험을 처음 돌려 찾은 결함 네 개를 고쳤다. Java는 Windows에서 파일 고유 번호를 주지 않고, 같은 이름의 새 파일은 앞 파일의 만든 시각을 물려받는다. 그래서 로그가 바뀌었는지를 첫 4KB로 견준다(`LogIdentity`). 읽는 중인 실시간 로그는 바꿔치기가 거절되므로 제자리에서 비운다. 저장하는 자료의 형식과 설치판에만 들어가는 코드는 바뀌지 않았다. 내용과 시험 결과는 [fix-windows-log-and-tests.md](dev-notes/fix-windows-log-and-tests.md)에, Windows에서 확인하지 못하는 시험과 까닭은 [windows.md](testing/windows.md)에 있다.
+
+두 번째 가지는 5분씩 기다리는 시험 둘을 겹쳐 돌리게 한 것이며 프로그램은 바뀌지 않았다([test-agent-cli-together.md](dev-notes/test-agent-cli-together.md)).
+
 ## 2027-01-02 — 0.7.0-beta.71 활성 자격 증명 40개와 발급 거부 이유
 
 beta.70 위에 `feat/credential-limit-40` 하나만 합쳤다. 활성 에이전트 자격 증명 한도(`AgentCredentialStore.MAX_ACTIVE`)를 20에서 40으로 올리고, 로컬 발급 명령이 거부 이유를 `data.reason`으로, `status`가 한도를 `credentialLimit`으로 알려 준다. 예전 버전은 저장된 자격의 개수를 세지 않으므로 20개를 넘긴 채 되돌려도 모두 그대로 쓰인다. 실행기, 화면, 설치판에만 들어가는 코드는 바뀌지 않았다. 내용과 시험 결과는 [feat-credential-limit-40.md](dev-notes/feat-credential-limit-40.md)에 있다.
