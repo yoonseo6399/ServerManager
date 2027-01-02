@@ -8,11 +8,12 @@ test.use({trace:'off',video:'off',screenshot:'off'});
 
 const home=process.env.SM_AGENT_E2E_HOME||'';
 const java=process.env.SM_AGENT_E2E_JAVA||'',jar=process.env.SM_AGENT_E2E_JAR||'';
+const origin='https://localhost:'+(process.env.SM_AGENT_E2E_PORT||'8797');
 const repo=new URL('../..',import.meta.url).pathname;
 const trust=['-Djavax.net.ssl.trustStore='+home+'/tls.p12','-Djavax.net.ssl.trustStorePassword=fixture-only-password'];
 /** Stand-in for the Mac mini user's home directory: the UI's command runs with HOME pointing here. */
 const mini=home+'/mac-mini-home';
-function cliEnv(extra:Record<string,string>={}){const env:Record<string,string>={...process.env as Record<string,string>,HOME:mini,SM_AGENT_URL:'https://localhost:8797',SM_AGENT_JAR:jar,JAVA:java,JAVA_TOOL_OPTIONS:trust.join(' ')};delete env.SM_AGENT_TOKEN_FILE;return {...env,...extra};}
+function cliEnv(extra:Record<string,string>={}){const env:Record<string,string>={...process.env as Record<string,string>,HOME:mini,SM_AGENT_URL:origin,SM_AGENT_JAR:jar,JAVA:java,JAVA_TOOL_OPTIONS:trust.join(' ')};delete env.SM_AGENT_TOKEN_FILE;return {...env,...extra};}
 
 function run(cmd:string,args:string[],env:Record<string,string>):Promise<{exit:number;out:string;err:string}>{
  return new Promise((resolve,reject)=>{const p=spawn(cmd,args,{cwd:repo,env,stdio:['ignore','pipe','pipe']});let out='',err='';
@@ -21,7 +22,7 @@ function run(cmd:string,args:string[],env:Record<string,string>):Promise<{exit:n
 async function smAgent(args:string[],tokenFile:string){const r=await run(repo+'scripts/sm-agent',args,cliEnv({SM_AGENT_TOKEN_FILE:tokenFile}));return {exit:r.exit,json:JSON.parse(r.out.trim()),raw:r.out+r.err};}
 /** HTTPS against the fixture certificate (no verification bypass). A connection failure fails the test instead of skipping. */
 function tlsStatus(method:string,path:string,headers:Record<string,string>,ca:string):Promise<number>{
- return new Promise((resolve,reject)=>{const req=https.request({host:'localhost',port:8797,path,method,headers,ca},res=>{res.resume();res.once('end',()=>resolve(res.statusCode??0));});req.once('error',reject);req.end();});
+ return new Promise((resolve,reject)=>{const req=https.request({host:'localhost',port:Number(new URL(origin).port),path,method,headers,ca},res=>{res.resume();res.once('end',()=>resolve(res.statusCode??0));});req.once('error',reject);req.end();});
 }
 const mode=async(p:string)=>((await stat(p)).mode&0o777).toString(8);
 const agentCalls=async()=>((await readFile(home+'/profiles/security/audit.jsonl','utf8')).match(/"actor":"agent:[^"]*","action":"GET \/api\/agent\/v1\/whoami"/g)||[]).length;
@@ -44,7 +45,7 @@ test('owner issues a no-expiry read-only token, downloads it as a file, the show
  const otherServer=(await api('/instances','POST',{name:'Other server',loader:'Vanilla',minecraft:'1.21.1',loaderVersion:'1.21.1',port:25822,memoryMb:1024,javaPath:java})).config.id;
  async function pair(name:string,dir:string){
   const code=(await api('/runners/enroll','POST',{name})).code;
-  const p=spawn(java,[...trust,'-jar',jar,'--runner-pair','--manager-url=https://localhost:8797'],{env:{...process.env,SERVER_MANAGER_RUNNER_HOME:dir},stdio:['pipe','ignore','pipe']});p.stdin!.end(code+'\n');
+  const p=spawn(java,[...trust,'-jar',jar,'--runner-pair','--manager-url='+origin],{env:{...process.env,SERVER_MANAGER_RUNNER_HOME:dir},stdio:['pipe','ignore','pipe']});p.stdin!.end(code+'\n');
   await new Promise<void>((res,rej)=>{let e='';p.stderr!.on('data',d=>e+=d);p.once('exit',n=>n===0?res():rej(Error('pair failed: '+e)));});
   return JSON.parse(await readFile(dir+'/identity.json','utf8')).id as string;
  }
@@ -89,14 +90,14 @@ test('owner issues a no-expiry read-only token, downloads it as a file, the show
  await page.screenshot({path:home+'/ui-token-box.png',fullPage:true,mask:[box]});
 
  // Download: a local blob, no server request; close the box immediately and the file must still be complete.
- const serverRequests:string[]=[];const onReq=(r:any)=>{if(r.url().startsWith('https://localhost:8797/'))serverRequests.push(r.method()+' '+new URL(r.url()).pathname);};page.on('request',onReq);
+ const serverRequests:string[]=[];const onReq=(r:any)=>{if(r.url().startsWith(origin+'/'))serverRequests.push(r.method()+' '+new URL(r.url()).pathname);};page.on('request',onReq);
  const downloadEvent=page.waitForEvent('download');
  await panel.getByRole('button',{name:'파일로 저장 (sm-agent-Edward.token)'}).click();
  await panel.getByRole('button',{name:'저장했습니다 · 닫기'}).click();
  const download=await downloadEvent;
  await expect(box).toHaveCount(0);
  expect(download.suggestedFilename()).toBe('sm-agent-Edward.token');
- const blobUrl=download.url();expect(blobUrl.startsWith('blob:https://localhost:8797/')).toBe(true);
+ const blobUrl=download.url();expect(blobUrl.startsWith('blob:'+origin+'/')).toBe(true);
  await mkdir(mini+'/Downloads',{recursive:true,mode:0o755});
  const downloaded=mini+'/Downloads/sm-agent-Edward.token';await download.saveAs(downloaded);
  expect(await download.failure()).toBeNull();

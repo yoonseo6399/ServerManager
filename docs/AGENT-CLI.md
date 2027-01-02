@@ -114,7 +114,7 @@ You cannot start, stop, restart, run console commands, edit files, install, scan
 
 ## Isolated end-to-end test
 
-`scripts/test-agent-cli-live.sh` (needs Node/npm for Playwright and a built bootJar that includes the frontend) starts a disposable HTTPS manager on `localhost:8797` under `/tmp/servermanager-agent-cli.*`. The test then:
+`scripts/test-agent-cli-live.sh` (needs Node/npm for Playwright and a built bootJar that includes the frontend) starts a disposable HTTPS manager on `localhost:8797` (`SM_AGENT_E2E_PORT`; `--together a.spec.ts b.spec.ts` runs each spec in its own fixture at the same time) under `/tmp/servermanager-agent-cli.*`. The test then:
 
 - registers an owner with a CDP virtual WebAuthn authenticator;
 - pairs a real runner process named "Edward" plus an offline "Other runner";

@@ -4,11 +4,12 @@ import {spawn} from 'node:child_process';
 
 const home=process.env.SM_AGENT_E2E_HOME||'';
 const java=process.env.SM_AGENT_E2E_JAVA||'',jar=process.env.SM_AGENT_E2E_JAR||'';
+const origin='https://localhost:'+(process.env.SM_AGENT_E2E_PORT||'8797');
 const repo=new URL('../..',import.meta.url).pathname;
 
 function smAgentStdin(args:string[],token:string):Promise<{exit:number;json:any}>{
  return new Promise((resolve,reject)=>{
-  const env={...process.env as Record<string,string>,SM_AGENT_URL:'https://localhost:8797',SM_AGENT_JAR:jar,JAVA:java,JAVA_TOOL_OPTIONS:`-Djavax.net.ssl.trustStore=${home}/tls.p12 -Djavax.net.ssl.trustStorePassword=fixture-only-password`};
+  const env={...process.env as Record<string,string>,SM_AGENT_URL:origin,SM_AGENT_JAR:jar,JAVA:java,JAVA_TOOL_OPTIONS:`-Djavax.net.ssl.trustStore=${home}/tls.p12 -Djavax.net.ssl.trustStorePassword=fixture-only-password`};
   delete (env as any).SM_AGENT_TOKEN_FILE;
   const p=spawn(repo+'scripts/sm-agent',['--token-stdin',...args],{env,stdio:['pipe','pipe','ignore']});let out='';
   p.stdout!.on('data',d=>out+=d);p.stdin!.end(token+'\n');p.once('error',reject);p.once('exit',c=>resolve({exit:c??-1,json:JSON.parse(out.trim())}));
