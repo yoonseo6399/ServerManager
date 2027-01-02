@@ -19,8 +19,33 @@ object LogNoise {
     }
 }
 
+/**
+ * Tells a log from the next one of the same name. Windows gives Java no file key, and a new file even inherits the creation
+ * time of the one it replaces. There the first bytes decide: a log only grows, so they never change while it is the same file.
+ */
+internal class LogIdentity private constructor(private val key:String?,private val created:String,private val head:ByteArray) {
+    fun same(path:Path,attributes:BasicFileAttributes):Boolean {
+        val now=attributes.fileKey()?.toString()
+        if(key!=null || now!=null)return key==now
+        return created==attributes.creationTime().toString() && attributes.size()>=head.size && head.contentEquals(read(path,head.size))
+    }
+    /** With up to [known] first bytes, which the caller has read; null when they are not those of this log any more. */
+    fun covering(path:Path,known:Long):LogIdentity? {
+        if(key!=null || head.size>=minOf(known,HEAD))return this
+        val longer=read(path,minOf(known,HEAD).toInt())
+        return if(longer.size>=head.size && longer.copyOf(head.size).contentEquals(head))LogIdentity(key,created,longer) else null
+    }
+    companion object {
+        private const val HEAD=4096L
+        private fun read(path:Path,length:Int)=if(length==0)ByteArray(0) else Files.newInputStream(path,LinkOption.NOFOLLOW_LINKS).use {it.readNBytes(length)}
+        fun of(path:Path,attributes:BasicFileAttributes,known:Long):LogIdentity =
+            LogIdentity(attributes.fileKey()?.toString(),attributes.creationTime().toString(),if(attributes.fileKey()!=null)ByteArray(0) else read(path,minOf(known,HEAD).toInt()))
+    }
+}
+
 /** Raw files only. Neither parsed logs nor indexes are written to disk. */
-class LogFiles(private val directory: Path,private val serverDirectory:Path=directory.resolve("server")) {
+class LogFiles(private val directory: Path,private val serverDirectory:Path=directory.resolve("server"),
+        private val attributes:(Path)->BasicFileAttributes={Files.readAttributes(it,BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)}) {
     data class Entry(val path:String,val name:String,val size:Long,val modifiedAt:String,val compressed:Boolean)
     data class Line(val seq:Long,val time:String?,val kind:String,val text:String)
     /** [no] counts only lines that are not dropped as noise, starting at 1. */
@@ -51,7 +76,7 @@ class LogFiles(private val directory: Path,private val serverDirectory:Path=dire
     }
     fun page(name:String,offset:Long=0,limit:Int=300,expectedRevision:String?=null):Page {
         require(offset>=0 && limit in 1..500) { "로그 조회 범위를 확인하세요" }
-        val p=resolve(name);val attrs=Files.readAttributes(p,BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+        val p=resolve(name);val attrs=attributes(p)
         val revision="${attrs.fileKey()}:${attrs.size()}:${attrs.lastModifiedTime()}"
         check(expectedRevision==null || revision==expectedRevision) { "로그 파일이 변경되었습니다. 다시 불러오세요." }
         val gzip=name.endsWith(".gz")
@@ -78,7 +103,7 @@ class LogFiles(private val directory: Path,private val serverDirectory:Path=dire
             return Page(events,if(eof)null else position,revision,position-offset)
         }
     }
-    private class Index(val fileKey:String) {val offsets=ArrayList<Long>();var scanned=0L;var lines=0L;var tail=false;var done=false}
+    private class Index(val archive:String?,@Volatile var identity:LogIdentity) {val offsets=ArrayList<Long>();var scanned=0L;var lines=0L;var tail=false;var done=false}
     private fun kindOf(text:String)=when { text.contains("ERROR")||text.contains("Exception")||text.startsWith("Caused by:")->"error";text.contains("WARN")->"warn";else->"output" }
     /** Streams lines from [start]. [onLine] gets the line's start offset, the offset after it, its (possibly truncated) bytes, and whether a newline ended it; return false to stop. */
     private fun scan(p:Path,gzip:Boolean,start:Long,onLine:(Long,Long,ByteArray,Int,Boolean)->Boolean) {
@@ -107,9 +132,9 @@ class LogFiles(private val directory: Path,private val serverDirectory:Path=dire
     /** Sparse line index kept in memory only. Plain logs only ever grow, so the scan resumes where the last one stopped. */
     private fun index(p:Path,gzip:Boolean,attrs:BasicFileAttributes):Index {
         val key=p.toAbsolutePath().toString()
-        val fileKey=if(gzip)"${attrs.size()}:${attrs.lastModifiedTime()}" else "${attrs.fileKey()}"
+        val archive=if(gzip)"${attrs.size()}:${attrs.lastModifiedTime()}" else null
         if(indexes.size>16)indexes.clear()
-        val index=indexes.compute(key) { _,old-> if(old!=null && old.fileKey==fileKey && (gzip || old.scanned<=attrs.size())) old else Index(fileKey) }!!
+        val index=indexes.compute(key) { _,old-> if(old!=null && old.archive==archive && (gzip || old.scanned<=attrs.size() && old.identity.same(p,attrs))) old else Index(archive,LogIdentity.of(p,attrs,0)) }!!
         synchronized(index) {
             if(gzip && index.done)return index
             index.tail=false
@@ -119,7 +144,9 @@ class LogFiles(private val directory: Path,private val serverDirectory:Path=dire
                 if(!noise){if(index.lines%STEP==0L)index.offsets.add(start);index.lines++}
                 index.scanned=end
                 true
-            }} catch(e:Exception){indexes.remove(key);throw e}
+            }
+            if(!gzip)index.identity=checkNotNull(index.identity.covering(p,index.scanned)) {"로그 파일이 교체되었습니다. 다시 불러오세요"}
+            } catch(e:Exception){indexes.remove(key);throw e}
             if(gzip)index.done=true
         }
         return index
@@ -132,7 +159,7 @@ class LogFiles(private val directory: Path,private val serverDirectory:Path=dire
         require(from>=1 && limit in 1..500 && (query?.length ?: 0)<=200) { "로그 조회 범위를 확인하세요" }
         if(name=="live.log" && !directory.resolve(name).exists(LinkOption.NOFOLLOW_LINKS))return Window(emptyList(),0,0,0,null)
         val p=resolve(name);val gzip=name.endsWith(".gz")
-        val attrs=Files.readAttributes(p,BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+        val attrs=attributes(p)
         val index=index(p,gzip,attrs);val total:Long;val offsets:List<Long>
         synchronized(index){total=index.lines+(if(index.tail)1 else 0);offsets=ArrayList(index.offsets)}
         val needle=query?.trim()?.lowercase()?.takeIf {it.isNotEmpty()}

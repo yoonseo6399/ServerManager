@@ -105,7 +105,7 @@ class ImportAndMetricsTest {
     @Test fun `process resource sampling reports real RSS and successive CPU samples`() {
         val metrics=ProcessMetrics();val handle=ProcessHandle.current()
         val first=metrics.sample(handle);val second=metrics.sample(handle)
-        assertTrue(first.rssMb!!>0);assertNotNull(first.cpuPercent)
+        assertTrue(first.rssMb!!>0);if(System.getProperty("os.name").startsWith("Windows"))assertEquals(null to "unavailable",first.cpuPercent to first.cpuSource) else assertNotNull(first.cpuPercent)
         assertNotNull(second.cpuPercent);assertTrue(second.cpuPercent>=0);assertNotNull(second.uptimeSeconds)
     }
     @Test fun `ps fallback parses CPU without Java process info`() {

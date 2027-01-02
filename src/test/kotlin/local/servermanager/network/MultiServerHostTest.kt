@@ -66,7 +66,7 @@ class MultiServerHostTest {
                     assertEquals(voices.values.toSet(),client.reservedUdpPorts(),"planned voice reservations are visible before any game binds")
                     val processes=mutableMapOf<String,HostedProcess>()
                     try {
-                        games.forEach {id->processes[id]=client.start(id,listOf(Path.of(System.getProperty("java.home"),"bin/java").toString(),"-cp",System.getProperty("java.class.path"),"local.servermanager.MultiServerGameMain",dirs.getValue(id).toString(),id),dirs.getValue(id),emptyMap(),ports.getValue(id)).process}
+                        games.forEach {id->processes[id]=client.start(id,listOf(JavaRuntimes.own(),"-cp",System.getProperty("java.class.path"),"local.servermanager.MultiServerGameMain",dirs.getValue(id).toString(),id),dirs.getValue(id),emptyMap(),ports.getValue(id)).process}
                         await {client.status().count {it.alive && it.ready}==2 && hub.status().agents.isNotEmpty()}
                         val players=games.associateWith {id->Socket("127.0.0.1",hub.gamePort!!).apply {soTimeout=3000;val hello=GameNetworkTest().handshake("$id.example.com");getOutputStream().write(hello);assertContentEquals(hello,getInputStream().readNBytes(hello.size))}}
                         try {

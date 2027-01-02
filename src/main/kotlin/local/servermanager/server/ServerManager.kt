@@ -24,7 +24,7 @@ data class Instance(val id: String, var name: String, val loader: String = "NeoF
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) var runnerJava:String?=null,
     /** Extra JVM options, checked by [JvmArgs.validate] wherever the server is launched. Omitted when null for older runners. */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) var jvmArgs:List<String>?=null) {fun syncEnabled()=fileSyncEnabled!=false}
-data class CreateRequest(val name: String, val loaderVersion: String, val port: Int = 25565, val memoryMb: Int = 2048, val javaPath: String = System.getProperty("java.home") + "/bin/java", val loader:String="NeoForge",val minecraft:String="1.21.1",val runnerJava:String?=null,val jvmArgs:List<String>?=null)
+data class CreateRequest(val name: String, val loaderVersion: String, val port: Int = 25565, val memoryMb: Int = 2048, val javaPath: String = JavaRuntimes.own(), val loader:String="NeoForge",val minecraft:String="1.21.1",val runnerJava:String?=null,val jvmArgs:List<String>?=null)
 data class Event(val seq: Long, val time: String, val kind: String, val text: String)
 data class FileEntry(val name: String, val path: String, val directory: Boolean, val size: Long)
 /** [source] LOCAL = the manager's machine, RUNNER = reported by the runner that will run the server, UNKNOWN = runner not reported yet. */
@@ -1230,7 +1230,7 @@ class ServerManager {
     }
     fun files(id: String,relative: String): List<FileEntry> {
         val p=path(id,relative); require(p.isDirectory()) { "폴더가 아닙니다" }
-        return Files.list(p).use { entries -> entries.filter { !Files.isSymbolicLink(it) }.map { FileEntry(it.name,serverDir(id).relativize(it).toString(),it.isDirectory(),if(it.isDirectory()) 0 else it.fileSize()) }.toList().sortedWith(compareBy<FileEntry> { !it.directory }.thenBy { it.name }) }
+        return Files.list(p).use { entries -> entries.filter { !Files.isSymbolicLink(it) }.map { FileEntry(it.name,serverDir(id).relativize(it).invariantSeparatorsPathString,it.isDirectory(),if(it.isDirectory()) 0 else it.fileSize()) }.toList().sortedWith(compareBy<FileEntry> { !it.directory }.thenBy { it.name }) }
     }
     fun text(id: String,relative: String): Map<String,String> {
         val p=path(id,relative); require(p.isRegularFile() && p.fileSize()<=2*1024*1024) { "2 MiB 이하 텍스트 파일만 편집할 수 있습니다" }

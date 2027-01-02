@@ -147,7 +147,7 @@ class PackMergeUpdateTest {
         assertEquals(setOf("mods/x.jar"),removes(same));assertEquals(emptySet(),removes(same,exclude=false))
     }
     private fun archive(h:PackServerHarness,vararg files:Pair<String,ByteArray>)=files.map {(path,bytes)->SamplePack.Download(path,bytes)}.also {all->all.forEach {h.importer.served[it.url]=it.bytes}}.let {SamplePack.archive(downloads=it,entries=mapOf("overrides/config/lithium.properties" to "mixin.ai=false\n".toByteArray()))}
-    private fun files(h:PackServerHarness)=listOf("mods","config").flatMap {root->Files.walk(h.base.resolve(root)).use {all->all.filter {it.isRegularFile()}.toList()}}.associate {h.base.relativize(it).toString() to it}
+    private fun files(h:PackServerHarness)=listOf("mods","config").flatMap {root->Files.walk(h.base.resolve(root)).use {all->all.filter {it.isRegularFile()}.toList()}}.associate {h.base.relativize(it).invariantSeparatorsPathString to it}
     private fun edits(h:PackServerHarness)=h.manager.root.resolve(h.id).resolve("runner-edits.pending")
     private fun marker(h:PackServerHarness)=h.manager.root.resolve(h.id).resolve("import.pending")
     @Test fun `a partly covered bundle is refused before any change and names the IDs`() = harness {h,protected->
@@ -251,11 +251,20 @@ class PackMergeUpdateTest {
         h.updates.apply(h.id,PackUpdateRequest(second.token,"merge"));h.waitFor("COMPLETE")
         val updated=edits(h).readText();assertNotEquals(rolledBack,updated);assertFails {ready(generation(),rolledBack)};assertEquals(updated,edits(h).readText())
     }
+    @Test fun `a file held by another program on Windows is explained as such in both languages`() {
+        for(reason in listOf("The process cannot access the file because it is being used by another process","다른 프로세스가 파일을 사용 중이기 때문에 프로세스가 액세스 할 수 없습니다")) {
+            val e=java.nio.file.FileSystemException("C:\\server\\mods\\a.jar",null,reason)
+            // Seen on the runner itself, and as the text that the runner sent to the manager.
+            for(seen in listOf(e,IllegalStateException(PackDiagnostics.describe(e))))assertEquals("PERMISSION_DENIED",PackDiagnostics.error(seen,"APPLY","pu-1").code)
+        }
+    }
     @Test fun `refused runner write restores changed files and reports the file reason and rollback`() = harness {h,protected->
         h.updates.preview(h.id,pack(h).inputStream());val ready=h.waitFor("READY")
         val before=h.base.resolve("mods").listDirectoryEntries().associate {it.name to it.readBytes()}
-        val mods=h.base.resolve("mods");mods.toFile().setWritable(false)
-        val failed=try {h.updates.apply(h.id,PackUpdateRequest(ready.token,"replace",overwriteConfig=true));h.waitFor("FAILED")} finally {mods.toFile().setWritable(true)}
+        val mods=h.base.resolve("mods")
+        // Windows ignores a read-only folder. What refuses a write there is another program that holds the files open, such as the game.
+        val held=if(System.getProperty("os.name").startsWith("Windows"))mods.listDirectoryEntries().filter {it.isRegularFile()}.map {java.io.RandomAccessFile(it.toFile(),"r")} else {mods.toFile().setWritable(false);emptyList()}
+        val failed=try {h.updates.apply(h.id,PackUpdateRequest(ready.token,"replace",overwriteConfig=true));h.waitFor("FAILED")} finally {held.forEach {it.close()};mods.toFile().setWritable(true)}
         val error=failed.error!!
         assertEquals("PERMISSION_DENIED",error.code);assertEquals("APPLY",error.step);assertEquals("RESTORED",error.rollback);assertEquals(emptyList(),error.unrestored)
         assertTrue(error.file!!.startsWith("mods/"));assertFalse(error.detail.contains(temp.toString()),"no absolute runner path: ${error.detail}")

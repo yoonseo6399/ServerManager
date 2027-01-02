@@ -7,8 +7,33 @@ import java.util.zip.GZIPOutputStream
 import kotlin.io.path.*
 import kotlin.test.*
 
+/** What Windows tells about a file: no native key, and a new file of the same name inherits the creation time for 15 seconds. */
+internal fun windowsAttributes(path:Path):java.nio.file.attribute.BasicFileAttributes {
+    val original=Files.readAttributes(path,java.nio.file.attribute.BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+    return object:java.nio.file.attribute.BasicFileAttributes by original {
+        override fun fileKey():Any?=null
+        override fun creationTime()=java.nio.file.attribute.FileTime.fromMillis(123L)
+    }
+}
+
 class LogFilesTest {
     @TempDir lateinit var dir:Path
+    private fun lines(run:String,count:Int)=(1..count).joinToString(""){"[10:00:00] [$run/INFO]: line $it\n"}
+    private fun replacedLog(logs:LogFiles,first:Int) {
+        val log=dir.resolve("live.log");log.writeText(lines("first run",first))
+        assertEquals(first.toLong(),logs.window("live.log",1,5).total)
+        // The next start of the server replaces the file, as LiveConsole does, and it is longer by the time somebody looks.
+        dir.resolve("next").writeText(lines("2",4000));Files.move(dir.resolve("next"),log,StandardCopyOption.REPLACE_EXISTING)
+        for(from in listOf(1L,2L,first+1L,1500L,3999L)) {
+            val window=logs.window("live.log",from,2)
+            assertEquals(4000L,window.total);assertEquals(listOf(from,from+1).filter {it<=4000},window.lines.map {it.no})
+            window.lines.forEach {assertEquals("[10:00:00] [2/INFO]: line ${it.no}",it.text)}
+        }
+        log.appendText("[10:00:01] [2/INFO]: line 4001\n");assertEquals("[10:00:01] [2/INFO]: line 4001",logs.window("live.log",4001,2).lines.single().text)
+    }
+    @Test fun `a longer log of the next run is numbered from its own beginning`() {replacedLog(LogFiles(dir),2500)}
+    @Test fun `a longer log of the next run is numbered from its own beginning where files have no key`() {replacedLog(LogFiles(dir,attributes=::windowsAttributes),2500)}
+    @Test fun `a few first lines do not hide that the log is another one`() {replacedLog(LogFiles(dir,attributes=::windowsAttributes),30)}
     @Test fun `raw pages preserve UTF8 and boundaries without creating derived files`() {
         val raw=(1..701).joinToString("\r\n") { "줄 $it at test.Method(File.java:$it) {unknown:data}" }
         dir.resolve("console.log").writeText(raw)
@@ -29,18 +54,21 @@ class LogFilesTest {
         val second=logs.page("server/logs/old.log.gz",first.nextOffset!!,2,first.revision)
         assertEquals(listOf("셋째 줄"),second.events.map { it.text });assertNull(second.nextOffset)
     }
-    @Test fun `rejects changed files traversal links and oversized lines`() {
+    @Test fun `rejects changed files traversal and oversized lines`() {
         val log=dir.resolve("console.log");log.writeText("a\nb\n")
         val logs=LogFiles(dir);val first=logs.page("console.log",0,1)
         log.appendText("changed\n")
         assertFailsWith<IllegalStateException>{logs.page("console.log",first.nextOffset!!,1,first.revision)}
         assertFailsWith<IllegalArgumentException>{logs.page("../console.log")}
-        val folder=dir.resolve("server/logs").createDirectories();Files.createSymbolicLink(folder.resolve("linked.log"),log)
-        assertFalse(logs.list().any { it.path.contains("linked") })
-        assertFailsWith<IllegalArgumentException>{logs.page("server/logs/linked.log")}
         assertFailsWith<IllegalArgumentException>{logs.page("console.log",-1)}
         log.writeText("x".repeat(1024*1024+1))
         assertFailsWith<IllegalArgumentException>{logs.page("console.log")}
+    }
+    @Test fun `links are neither listed nor read`() {
+        val log=dir.resolve("console.log");log.writeText("a\nb\n");val logs=LogFiles(dir)
+        val folder=dir.resolve("server/logs").createDirectories();Files.createSymbolicLink(folder.resolve("linked.log"),log)
+        assertFalse(logs.list().any { it.path.contains("linked") })
+        assertFailsWith<IllegalArgumentException>{logs.page("server/logs/linked.log")}
     }
     @Test fun `window numbers lines, skips noise and searches the whole file`() {
         val noise="[00:03:30] [Server thread/INFO] [STDOUT/]: [com.defpwoq.createarms.block.MunitionRackBlockEntity:serverTick:254]: [MunitionRackDebug] No SHIP_MISSILE block found"

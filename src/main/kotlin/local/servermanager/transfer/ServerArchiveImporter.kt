@@ -22,7 +22,7 @@ data class ServerArchiveUploadRequest(val filename:String,val size:Long)
 data class ServerArchiveUpload(val token:String,val filename:String,val size:Long,val received:Long,val chunkSize:Int=ServerArchiveFormat.CHUNK,val expiresAt:String)
 data class ServerArchivePreview(val token:String,val plan:ServerArchivePlan,val expiresAt:String)
 data class ServerArchiveImportRequest(val token:String,val name:String,val loader:String,val minecraft:String,val loaderVersion:String,
-    val entryJar:String?=null,val requiredJava:Int=21,val port:Int=25565,val memoryMb:Int=2048,val javaPath:String=System.getProperty("java.home")+"/bin/java")
+    val entryJar:String?=null,val requiredJava:Int=21,val port:Int=25565,val memoryMb:Int=2048,val javaPath:String=JavaRuntimes.own())
 data class ServerArchiveProgress(val phase:String,val files:Int=0,val bytes:Long=0,val totalFiles:Int=0,val totalBytes:Long=0,val message:String="")
 private data class ArchiveUploadState(val owner:String,val filename:String,val size:Long,val state:String="UPLOADING",val updatedAt:String=Instant.now().toString())
 

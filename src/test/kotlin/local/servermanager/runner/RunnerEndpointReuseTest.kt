@@ -16,7 +16,7 @@ class RunnerEndpointReuseTest {
     @Test fun `packaged runner starts and spawns its own host when the stale endpoint pid was reused`() {
         val jar=Path.of("build/libs/server-manager-${Path.of("VERSION").readText().trim()}.jar").toAbsolutePath()
         assertTrue(jar.isRegularFile(),"test task must build bootJar first")
-        val javaBin=Path.of(System.getProperty("java.home"),"bin","java").toString()
+        val javaBin=JavaRuntimes.own()
         val windows=System.getProperty("os.name").startsWith("Windows");val mapper=jacksonObjectMapper()
         val home=Files.createTempDirectory("runner-endpoint-reuse");home.resolve("host").createDirectories()
         val other=ProcessBuilder(javaBin,"-cp",System.getProperty("java.class.path"),"local.servermanager.IdleFixtureMain").start()

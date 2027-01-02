@@ -42,6 +42,16 @@ class LogSearchTest {
         search.cancel(first.id);assertFailsWith<IllegalStateException>{search.view(first.id)}
         assertFailsWith<IllegalArgumentException>{search.start(LogSearch.Request("../console.log","x"))}
     }
+    @Test fun `a longer log of the next run ends the search also where the new file inherits the creation time`() {
+        for(attributes in listOf(null,::windowsAttributes)) {
+            directory.resolve("live.log").writeText("needle of the first run\n")
+            val search=if(attributes==null)LogSearch(directory) else LogSearch(directory,attributes=attributes)
+            val first=search.start(LogSearch.Request("live.log","needle"));assertEquals("needle of the first run",completed(search,first.id).rows.single().text)
+            directory.resolve("live.log").appendText("needle again\n");assertEquals("needle of the first run",search.view(first.id).rows.single().text,"a log that only grew stays valid")
+            directory.resolve("next").writeText("other words of the next run\n".repeat(50));java.nio.file.Files.move(directory.resolve("next"),directory.resolve("live.log"),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            assertFailsWith<IllegalStateException>{search.view(first.id)}
+        }
+    }
     @Test fun `files without native keys remain searchable but creation identity changes invalidate snapshots`() {
         directory.resolve("console.log").writeText("needle\n")
         var generation=java.nio.file.attribute.FileTime.fromMillis(123L)
@@ -65,6 +75,24 @@ class LogSearchTest {
         val first=LiveConsole.open(directory,"100:one",true);first.appendText("current\n")
         assertEquals("current\n",LiveConsole.open(directory,"100:one").readText())
         assertEquals("",LiveConsole.open(directory,"101:two",true).readText());assertEquals("old history\n",directory.resolve("console.log").readText())
+    }
+    @Test fun `a start replaces the live log while somebody reads the old one`() {
+        val live=LiveConsole.open(directory,"100:one",true);live.writeText("first run\n".repeat(20))
+        val search=LogSearch(directory);val found=search.start(LogSearch.Request("live.log","first"));assertEquals(20,completed(search,found.id).rows.size)
+        assertEquals(20L,LogFiles(directory).window("live.log",1,5).total)
+        java.nio.file.Files.newInputStream(live,java.nio.file.LinkOption.NOFOLLOW_LINKS).use {reader->
+            assertEquals('f'.code,reader.read())
+            assertEquals("",LiveConsole.open(directory,"101:two",true).readText())
+            live.appendText("the second run\n".repeat(30))
+            val window=LogFiles(directory).window("live.log",1,2);assertEquals(30L,window.total);assertEquals(listOf("the second run","the second run"),window.lines.map {it.text})
+            assertFailsWith<IllegalStateException>{search.view(found.id)}
+        }
+    }
+    @Test fun `a live log that may not be replaced is emptied in place and one that may not be written is reported`() {
+        val live=directory.resolve("live.log").also {it.writeText("first run\n")};val next=directory.resolve("next").also {it.writeText("second\n")}
+        val refuse={_:java.nio.file.Path,to:java.nio.file.Path->throw java.nio.file.AccessDeniedException(to.toString())}
+        LiveConsole.replace(next,live,refuse);assertEquals("second\n",live.readText())
+        live.deleteExisting();assertFailsWith<java.nio.file.AccessDeniedException>{LiveConsole.replace(next,live,refuse)};assertFalse(live.exists())
     }
     @Test fun `fast-exiting process keeps one session identity even when process info is unavailable`() {
         val process=org.mockito.Mockito.mock(Process::class.java);org.mockito.Mockito.`when`(process.pid()).thenReturn(321L);org.mockito.Mockito.`when`(process.info()).thenThrow(IllegalStateException("already exited"))

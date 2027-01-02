@@ -44,6 +44,6 @@ object StopFixtureMain {
 internal object StopFixture {
     const val SAVED="ThreadedAnvilChunkStorage: All dimensions are saved"
     fun line(text:String,thread:String="Server thread",level:String="INFO",logger:String="minecraft/MinecraftServer")="[12:00:00] [$thread/$level] [$logger]: $text"
-    fun java()=Path.of(System.getProperty("java.home"),"bin","java").toString()
+    fun java()=JavaRuntimes.own()
     fun command(dir:Path,mode:String)=listOf(java(),"-Xmx64m","-cp",System.getProperty("java.class.path"),"local.servermanager.StopFixtureMain",dir.toString(),mode)
 }

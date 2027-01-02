@@ -15,7 +15,7 @@ class GameHostSpawnTest {
         val jar=Path.of("build/libs/server-manager-$version.jar").toAbsolutePath()
         assertTrue(jar.isRegularFile(),"test task must build bootJar first")
         val windows=System.getProperty("os.name").startsWith("Windows")
-        val java=Path.of(System.getProperty("java.home"),"bin",if(windows)"java.exe" else "java").toString()
+        val java=JavaRuntimes.own()
         val home=Files.createTempDirectory("spawn-home")
         try {
             assertTrue(GameHostMain.spawnDetached(home,java,jar.toString(),windows),"host did not start")
@@ -33,7 +33,7 @@ class GameHostSpawnTest {
     @Test fun `the command of the runner installer ends an idle host and refuses while a game runs`() {
         val jar=Path.of("build/libs/server-manager-${Path.of("VERSION").readText().trim()}.jar").toAbsolutePath()
         val windows=System.getProperty("os.name").startsWith("Windows")
-        val java=Path.of(System.getProperty("java.home"),"bin",if(windows)"java.exe" else "java").toString()
+        val java=JavaRuntimes.own()
         val home=Files.createTempDirectory("installer-host");val game=Files.createTempDirectory("installer-game")
         fun end():Pair<Int,String> {
             val process=ProcessBuilder(java,"-jar",jar.toString(),"--end-idle-game-host","--host-home=$home").start()
@@ -58,7 +58,7 @@ class GameHostSpawnTest {
     @Test fun `mac host that cannot start leaves no launchd job that is restarted for ever`() {
         assumeTrue(TestHosts.mac)
         val home=Files.createTempDirectory("spawn-failure")
-        val java=Path.of(System.getProperty("java.home"),"bin","java").toString()
+        val java=JavaRuntimes.own()
         try {
             assertFalse(GameHostMain.spawnDetached(home,java,home.resolve("missing.jar").toString(),false,waitMillis=1500))
             assertTrue(home.resolve("host.log").readText().contains("missing.jar"),"launchd has really tried to start it")
@@ -71,7 +71,7 @@ class GameHostSpawnTest {
         assertTrue(jar.isRegularFile(),"test task must build bootJar first")
         val home=Files.createTempDirectory("launchd-host");val log=home.resolve("controller.log")
         val label="local.servermanager.test-controller."+java.util.UUID.randomUUID().toString()
-        val javaBin=Path.of(System.getProperty("java.home"),"bin","java").toString()
+        val javaBin=JavaRuntimes.own()
         try {
             val submit=ProcessBuilder("/bin/launchctl","submit","-l",label,"-o",log.toString(),"-e",log.toString(),"--",javaBin,"-cp",System.getProperty("java.class.path"),"local.servermanager.DetachedHostLauncherFixture",home.toString(),jar.toString()).start()
             assertTrue(submit.waitFor(10,java.util.concurrent.TimeUnit.SECONDS));assertEquals(0,submit.exitValue())

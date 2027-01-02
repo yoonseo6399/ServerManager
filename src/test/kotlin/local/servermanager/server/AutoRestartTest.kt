@@ -23,7 +23,7 @@ class AutoRestartTest {
         assertTrue(b.reserve(2000));assertEquals(60,b.delay(3000));assertTrue(b.reserve(3000));assertFalse(b.reserve(4000))
         val persisted=RestartBudget(b.recent(4000));assertFalse(persisted.reserve(5000));assertEquals(15,persisted.delay(700000));assertTrue(persisted.reserve(700000))
     }
-    @Test fun `only current run report is selected and links traversal oversized files cannot attach`() {
+    @Test fun `only current run report is selected and traversal oversized files cannot attach`() {
         val base=temp.resolve("server").also {it.createDirectories()};val reports=base.resolve("crash-reports").also {it.createDirectories()}
         val old=reports.resolve("crash-old-server.txt").also {it.writeText("old crash")};val before=CrashReports.snapshot(base)
         assertNull(CrashReports.changed(base,before))
@@ -32,7 +32,11 @@ class AutoRestartTest {
         assertContentEquals(current.readBytes(),CrashReports.attachment(base,current.name))
         assertNull(CrashReports.attachment(base,"../secret.txt"));assertNull(CrashReports.attachment(base,"/secret.txt"))
         val huge=reports.resolve("large.txt");huge.outputStream().use {it.write(ByteArray(CrashReports.MAX_BYTES+1))};assertNull(CrashReports.attachment(base,huge.name))
-        java.nio.file.Files.createSymbolicLink(reports.resolve("linked.txt"),old)
+    }
+    @Test fun `a report behind a link cannot attach`() {
+        val base=temp.resolve("server").also {it.createDirectories()};val reports=base.resolve("crash-reports").also {it.createDirectories()}
+        val current=reports.resolve("crash-new-server.txt").also {it.writeText("current crash")};assertContentEquals(current.readBytes(),CrashReports.attachment(base,current.name))
+        java.nio.file.Files.createSymbolicLink(reports.resolve("linked.txt"),current)
         assertNull(CrashReports.attachment(base,"linked.txt"))
         val alias=temp.resolve("alias");java.nio.file.Files.createSymbolicLink(alias,base);assertNull(CrashReports.attachment(alias,current.name))
     }
@@ -75,7 +79,7 @@ class AutoRestartTest {
     }
     @Test fun `actual local process emits ready once then records crash report and separates manual stop`() {
         val manager=ServerManager()
-        val javaBin=Path.of(System.getProperty("java.home"),"bin/java")
+        val javaBin=Path.of(JavaRuntimes.own())
         val i=manager.create(CreateRequest("process exit regression","1.21.1",freePort(),512,javaBin.toString(),"Vanilla","1.21.1"))["config"] as Instance
         val signals=java.util.concurrent.CopyOnWriteArrayList<ServerSignal>();val sub=manager.onSignal {signals.add(it)}
         val source=temp.resolve("FakeMinecraft.java")

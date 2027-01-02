@@ -17,7 +17,7 @@ class VoiceChatHostTest {
             GameHostClient.connect(home,"voice-test").use {client->
                 val mapper=jacksonObjectMapper();val target=VoiceChatTarget("srv",24454,"voice.example.com:24455")
                 assertTrue(client.relayForward(mapper.writeValueAsString(RunnerMessage("drp-agent-config",detail=mapper.writeValueAsString(AgentRelayConfig(emptyList(),setOf("srv"),voicechat=listOf(target)))))))
-                val command=listOf(Path.of(System.getProperty("java.home"),"bin/java").toString(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",server.toString())
+                val command=listOf(JavaRuntimes.own(),"-cp",System.getProperty("java.class.path"),"local.servermanager.FakeGameMain",server.toString())
                 val p=client.start("srv",command,server,emptyMap()).process
                 try {assertTrue(file.readText().contains("voice_host=voice.example.com:24455"));assertTrue(file.readText().contains("# keep"));client.stop("srv",p.pid());assertTrue(p.waitFor(10,TimeUnit.SECONDS));assertEquals(0,p.exitValue());client.ackExit("srv",p.pid())}finally {if(p.isAlive)p.destroyForcibly()}
                 client.relayForward(mapper.writeValueAsString(RunnerMessage("drp-agent-config",detail=mapper.writeValueAsString(AgentRelayConfig(emptyList(),setOf("srv"))))))

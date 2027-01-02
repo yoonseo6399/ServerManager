@@ -21,7 +21,7 @@ class SableLiveTest {
         assertEquals("2.0.6",SableIdentity.version(source))
         val server=temp.resolve("server").also {it.createDirectories()}
         val port=freePort()
-        val instance=Instance("fixture","Sable",loaderVersion="21.1.249",port=port,memoryMb=1024,javaPath=Path.of(System.getProperty("java.home"),"bin/java").toString())
+        val instance=Instance("fixture","Sable",loaderVersion="21.1.249",port=port,memoryMb=1024,javaPath=JavaRuntimes.own())
         val installer=LauncherInstaller(LauncherCatalog(temp.resolve("catalog")))
         installer.install(instance,server,temp.resolve("installer.jar"),{args->
             val output=temp.resolve("installer.log");val process=ProcessBuilder(args).directory(server.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start()

@@ -22,7 +22,7 @@ data class FileSyncRequest(val enabled:Boolean)
 class Api(private val manager: ServerManager,private val accounts:AuthStore,private val runners:RunnerRegistry,private val network:GameNetwork,private val remoteFiles:RemoteFiles) {
     /** Paths and loading problems concern only the accounts that manage every server. */
     @GetMapping("/health") fun health(authentication:org.springframework.security.core.Authentication):Map<String,Any?> =
-        mapOf("status" to "ok", "mode" to "local", "javaPath" to System.getProperty("java.home")+"/bin/java")+
+        mapOf("status" to "ok", "mode" to "local", "javaPath" to JavaRuntimes.own())+
             (if(accounts.account(authentication.name)?.managesAllServers()==true)mapOf("dataDirectory" to manager.root.toString(),"unreadableServers" to manager.unreadableServers(),"damagedSettings" to DamagedSettings.list(manager.root)) else emptyMap())
     @GetMapping("/versions") fun versions()=manager.versions()
     @GetMapping("/version-catalog") fun versionCatalog(@RequestParam(defaultValue="false") refresh:Boolean,@RequestParam(defaultValue="NeoForge") loader:String,@RequestParam(defaultValue="1.21.1") minecraft:String)=manager.versionCatalog(refresh,loader,minecraft)

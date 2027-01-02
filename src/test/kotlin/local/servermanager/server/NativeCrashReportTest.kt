@@ -31,6 +31,10 @@ class NativeCrashReportTest {
         assertContains(logs.page("server/hs_err_pid123.log").events.joinToString {it.text},"SIGSEGV")
         val summary=DiscordErrorBuffer.fromReport(text.toByteArray())!!
         assertEquals("JVM 네이티브 크래시",summary.errorName);assertContains(summary.description,"ThreadFilter::accept")
+        assertEquals(1,CrashReports.snapshot(base).size)
+    }
+    @Test fun `a native log behind a link is no report`() {
+        val base=temp.resolve("linked-server").createDirectory();val file=base.resolve("hs_err_pid123.log").also {it.writeText("# A fatal error")}
         Files.createSymbolicLink(base.resolve("hs_err_pid456.log"),file)
         assertNull(CrashReports.attachment(base,"hs_err_pid456.log"));assertEquals(1,CrashReports.snapshot(base).size)
     }

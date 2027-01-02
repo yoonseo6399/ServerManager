@@ -42,7 +42,7 @@ class DirectRelayProcessTest {
     private fun spawn(name:String,vararg args:String):Proc {
         val argFile=Files.createTempFile("drp-cp",".args")
         argFile.writeText("-cp\n\""+System.getProperty("java.class.path").replace("\\","\\\\")+"\"\n")
-        val java=Path.of(System.getProperty("java.home"),"bin","java").toString()
+        val java=JavaRuntimes.own()
         val p=ProcessBuilder(listOf(java,"@$argFile","local.servermanager.DirectRelayProcessMain")+args).start()
         return Proc(name,p).also {procs.add(it)}
     }

@@ -18,7 +18,7 @@ class LauncherLiveTest {
     @ParameterizedTest @ValueSource(strings=["Vanilla","Fabric","Paper","Forge","NeoForge"])
     fun `official launcher installs starts and stops in an isolated flat world`(loader:String) {
         val server=temp.resolve("server").also {it.createDirectories()}
-        val javaExecutable=Path.of(System.getProperty("java.home"),"bin/java").toString()
+        val javaExecutable=JavaRuntimes.own()
         val catalog=LauncherCatalog(temp.resolve("catalog"))
         val version=if(loader=="NeoForge")"21.1.252" else catalog.versions(loader,"1.21.1").versions.first()
         val instance=Instance("test",loader,loader=loader,loaderVersion=version,port=freePort(),memoryMb=1024,javaPath=javaExecutable)

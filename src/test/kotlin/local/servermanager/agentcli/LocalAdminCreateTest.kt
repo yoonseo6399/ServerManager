@@ -322,7 +322,7 @@ class LocalAdminCreateTest {
         val (file,sha)=zip("srv.zip",ready);cli(0,"stage","--from",file.toString())
         val account=auth.accounts().single()
         val stale=account.copy(epoch=account.epoch-1)
-        val job=jobs.importArchive(stale,LocalImport(dir.resolve("imports/srv.zip"),sha,"m-$tag",null,1024,System.getProperty("java.home")+"/bin/java"),"Vanilla","1.21.1","1.21.1",null,21,false)
+        val job=jobs.importArchive(stale,LocalImport(dir.resolve("imports/srv.zip"),sha,"m-$tag",null,1024,JavaRuntimes.own()),"Vanilla","1.21.1","1.21.1",null,21,false)
         val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);while(jobs.find(account.id,job.id).state=="RUNNING" && System.nanoTime()<end)Thread.sleep(10)
         assertTrue("소유자" in jobs.find(account.id,job.id).message);assertTrue(servers().isEmpty())
         val member=auth.invitation(auth.invite("viewer",emptyMap()))!!.userId
@@ -379,7 +379,7 @@ class LocalAdminCreateTest {
     @Test fun `lookups keep working while servers are made and removed`() {
         val stop=java.util.concurrent.atomic.AtomicBoolean();val faults=java.util.concurrent.ConcurrentLinkedQueue<String>()
         val readers=(1..3).map {thread {while(!stop.get())runCatching {manager.list();jobs.freePort()}.onFailure {faults+=it.toString()}}}
-        val java=System.getProperty("java.home")+"/bin/java"
+        val java=JavaRuntimes.own()
         repeat(150) {
             val id=(manager.create(CreateRequest(name="r$it-$tag",loader="Vanilla",minecraft="1.21.1",loaderVersion="1.21.1",port=30000+it,memoryMb=1024,javaPath=java))["config"] as Instance).id
             manager.deleteInstance(id)

@@ -58,15 +58,18 @@ class JavaRuntimesTest {
         assertFailsWith<IllegalStateException>("a path the runner did not discover is never executed") {runtimes().select(8,outside.toString())}
         assertFailsWith<IllegalStateException> {runtimes().select(8,"/bin/sh")}
     }
-    @Test fun `list is bundled first then by version and duplicates through symlinks collapse`() {
+    @Test fun `duplicates through symlinks collapse`() {
         val link=dir.resolve("link-to-j17");Files.createSymbolicLink(link,j17)
-        val list=runtimes(listOf(j25,link,j17,j21b)).list()
+        assertEquals(listOf(21,17,21,25),runtimes(listOf(j25,link,j17,j21b)).list().map {it.major})
+    }
+    @Test fun `list is bundled first then by version and a path found twice appears once`() {
+        val list=runtimes(listOf(j25,j17,j17,j21b)).list()
         assertTrue(list.first().bundled)
         assertEquals(listOf(21,17,21,25),list.map {it.major})
         assertEquals(4,list.map {it.path}.toSet().size)
     }
     @Test fun `the real bundled Java of this test JVM is probed`() {
-        val home=Path.of(System.getProperty("java.home"),"bin","java")
+        val home=Path.of(JavaRuntimes.own())
         val found=JavaRuntimes.probeJava(home.toRealPath())
         assertNotNull(found);assertEquals(Runtime.version().feature(),found.major)
     }

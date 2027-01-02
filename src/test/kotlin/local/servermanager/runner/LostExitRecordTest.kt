@@ -37,7 +37,7 @@ import kotlin.test.*
 class LostExitRecordTest {
     @TempDir lateinit var temp:Path
     private val mapper=jacksonObjectMapper()
-    private val javaBinary=Path.of(System.getProperty("java.home"),"bin","java").toString()
+    private val javaBinary=JavaRuntimes.own()
     private fun await(message:String,condition:()->Boolean){val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);while(!condition()){assertTrue(System.nanoTime()<end,message);Thread.sleep(25)}}
 
     private inner class World:AutoCloseable {

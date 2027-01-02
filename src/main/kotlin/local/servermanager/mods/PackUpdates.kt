@@ -305,8 +305,8 @@ class PackUpdates(private val manager:ServerManager,private val importer:MrpackI
                     if(PackUpdatePaths.allowed(path)){zip.getInputStream(entry).use {PackFormat.copyBounded(it,staged.resolve(path),PackFormat.MAX_FILE)};replaced+=path}
                 }}
                 val warnings=mutableListOf<String>()
-                val excluded=ClientModFilter.candidates(staged,plan,replaced,{catalog.lookup(dir.resolve("sources.json"),it,true)},warnings::add).map {staged.relativize(it).toString()}.sorted()
-                val incoming=Files.walk(staged).use {paths->paths.filter {it.isRegularFile()}.map {staged.relativize(it).toString()}.toList()}.sorted()
+                val excluded=ClientModFilter.candidates(staged,plan,replaced,{catalog.lookup(dir.resolve("sources.json"),it,true)},warnings::add).map {staged.relativize(it).invariantSeparatorsPathString}.sorted()
+                val incoming=Files.walk(staged).use {paths->paths.filter {it.isRegularFile()}.map {staged.relativize(it).invariantSeparatorsPathString}.toList()}.sorted()
                 stage="SCAN";progress("서버의 mods·config 파일을 확인합니다")
                 val ws=workspace(id);val existing=snapshot(ws)
                 val currentMods=existing.keys.filter(PackUpdatePaths::mod)
